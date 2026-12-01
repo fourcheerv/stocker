@@ -1232,3 +1232,11 @@ footer {
     width: 100%;
   }
 }
+
+/* Effacement du filtre de date, sans masquer le calendrier natif */
+#dateFilter { padding-right: 12px; min-width: 0; }
+.floating-filter:has(#dateFilter) { display: flex; align-items: center; gap: 4px; }
+.clear-date-filter { flex: 0 0 32px; width: 32px; height: 40px; padding: 0; border: 1px solid #ccc; border-radius: 6px; background: #fff; color: #666; font-size: 22px; cursor: pointer; }
+.clear-date-filter[hidden] { display: none; }
+.clear-date-filter:hover { color: #e53935; }
+.clear-date-filter:focus-visible { outline: 2px solid #0066cc; }
