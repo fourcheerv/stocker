@@ -446,8 +446,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     await window.StockerAuth.tryRestoreRemoteSession(currentAccount);
   });
 
-  setupRemoteDB();
-  startSync();
+  if (!window.StockerAuth.isTest) { setupRemoteDB(); startSync(); }
 
   document.getElementById("axe1").value = currentAccount;
   document.getElementById("currentUserLabel").textContent =
