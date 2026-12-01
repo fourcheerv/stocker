@@ -552,6 +552,7 @@ function setupEventListeners() {
   
   document.getElementById('logoutBtn').addEventListener('click', logout);
   document.getElementById('exportBtn').addEventListener('click', exportToCSV);
+  for (const id of ['deleteSelectedBtn','deleteAllBtn']) { const el = document.getElementById(id); if (!isBobinesAccount()) el.style.display = 'none'; }
   document.getElementById('deleteSelectedBtn').addEventListener('click', confirmDeleteSelected);
   document.getElementById('deleteAllBtn').addEventListener('click', confirmDeleteAll);
   document.getElementById('resetFiltersBtn').addEventListener('click', resetFilters);
@@ -848,7 +849,7 @@ function renderTable() {
         <div class="action-buttons-container">
           <button class="view-btn" data-id="${doc._id}">👁️</button>
           <button class="edit-btn" data-id="${doc._id}">✏️</button>
-          <button class="delete-btn" data-id="${doc._id}">🗑️</button>
+          ${shouldDisplayStock ? (getCancellation(doc) ? '<strong>Annulé</strong>' : `<button class="delete-btn" data-id="${doc._id}" title="Annuler le mouvement">Annuler</button>`) : `<button class="delete-btn" data-id="${doc._id}">🗑️</button>`}
         </div>
       </td>
     `;
@@ -1494,7 +1495,7 @@ function formatFieldName(key) {
 }
 
 function isConsumptionExport(doc) {
-  return !doc.type_mouvement || doc.type_mouvement === 'sortie';
+  return !getCancellation(doc) && (!doc.type_mouvement || doc.type_mouvement === 'sortie');
 }
 
 function exportToCSV() {
@@ -1723,6 +1724,8 @@ async function confirmDeleteAll() {
 }
 
 async function confirmDelete(docId) {
+  const doc = allDocs.find(d => d._id === docId);
+  if (doc && isTrackedMagasin(doc.magasin)) { await cancelStockMovement(docId); return; }
   if (confirm("Voulez-vous vraiment supprimer cet élément ?")) {
     await deleteDocs([docId]);
     selectedDocs.delete(docId);
@@ -1733,11 +1736,12 @@ async function confirmDelete(docId) {
 async function deleteDocs(docIds) {
   try {
     const docs = await Promise.all(docIds.map(id => localDB.get(id)));
-    if (docs.some(doc => !canViewAccountDocument(doc))) {
+    if (docs.some(doc => !canViewAccountDocument(doc) || isTrackedMagasin(doc.magasin) || doc.type === 'stock_state')) {
       throw new Error('Suppression interdite pour ce compte');
     }
     const toDelete = docs.map(doc => ({ _id: doc._id, _rev: doc._rev, _deleted: true }));
-    await localDB.bulkDocs(toDelete);
+    const results = await localDB.bulkDocs(toDelete);
+    if (results.some(result => result.error)) throw new Error('Suppression partielle ou refusée');
     alert(`${docIds.length} élément(s) supprimé(s) avec succès`);
   } catch (error) {
     console.error("Erreur lors de la suppression:", error);
@@ -1748,6 +1752,7 @@ async function deleteDocs(docIds) {
 function showDetails(docId) {
   const doc = allDocs.find(d => d._id === docId);
   if (!doc) return;
+  const cancellation = getCancellation(doc);
   const stockValues = getResolvedStockValues(doc);
   const displayStock = isTrackedMagasin(doc.magasin);
   const coverageDays = displayStock
@@ -1758,6 +1763,7 @@ function showDetails(docId) {
     <div class="modal-content">
       <span class="close-btn">&times;</span>
       <h3>Détails complet</h3>
+      ${cancellation ? '<p>Annulé — correction de stock : ' + Number(cancellation.delta) + '</p>' : ''}
       <div class="detail-grid">
         <div class="detail-item"><strong>Date:</strong> ${formatDateForDisplay(doc._id)}</div>
         <div class="detail-item"><strong>Code Produit:</strong> ${doc.code_produit || '-'}</div>
@@ -2034,4 +2040,37 @@ function setupStockOverview() {
   for (const id of ['stockSearch','stockMagasin','stockStatus']) {
     document.getElementById(id).addEventListener(id === 'stockSearch' ? 'input' : 'change', renderStockOverview);
   }
+}
+
+function getCancellation(doc) {
+  const state = getStockStateForCode(doc.code_produit || doc.codeproduit);
+  return state?.annulations?.[doc._id] || null;
+}
+
+function cancellationDelta(doc) {
+  const type = doc.type_mouvement || 'sortie';
+  const qty = type === 'sortie' ? Number(doc.quantité_consommee ?? doc.quantite_consommee) : type === 'entree' ? -Number(doc.quantite_receptionnee) : type === 'regularisation' ? -Number(doc.ecart_stock) : NaN;
+  if (!Number.isFinite(qty) || qty === 0 || (type === 'sortie' && qty < 0) || (type === 'entree' && qty > 0)) throw new Error('Quantité historique non valide');
+  return qty;
+}
+
+async function cancelStockMovement(id) {
+  try {
+    const doc = await localDB.get(id);
+    if (!canViewAccountDocument(doc) || !isTrackedMagasin(doc.magasin)) throw new Error('Annulation interdite');
+    const account = window.StockerAuth.sessionStore.getItem('currentAccount');
+    if (!['Admin','SCT=E760329','SCT=E762329'].includes(account)) throw new Error('Contactez le magasin ou un administrateur');
+    const state = await localDB.get(getStockStateDocId(doc.code_produit || doc.codeproduit));
+    if (state.annulations?.[id]) throw new Error('Mouvement déjà annulé');
+    const delta = cancellationDelta(doc);
+    const before = Number(state.stock_actuel);
+    const after = before + delta;
+    if (!Number.isFinite(before) || before < 0 || after < 0) throw new Error('Annulation impossible : stock insuffisant ou invalide');
+    const reason = prompt('Motif obligatoire de l’annulation :');
+    if (!reason || !reason.trim()) return;
+    if (!confirm('Annuler ce mouvement ? Stock : ' + before + ' → ' + after)) return;
+    await localDB.put({...state, stock_actuel:after, updated_at:new Date().toISOString(), annulations:{...state.annulations,[id]:{delta,stock_avant:before,stock_apres:after,motif:reason.trim(),compte:account,date:new Date().toISOString()}}});
+    await loadData();
+    alert('Mouvement annulé. Stock corrigé.');
+  } catch(error) { alert(error.message || 'Annulation impossible'); }
 }
