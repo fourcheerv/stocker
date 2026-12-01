@@ -44,6 +44,7 @@
     </section>
 
     <div class="admin-controls">
+      <button id="stockOverviewBtn" type="button" aria-controls="stockOverview" aria-expanded="false">État des stocks</button>
       <button id="exportBtn">Exporter en CSV</button>
       <button id="exportToDriveBtn" class="btn-primary">Envoi par mail des produits aux achats</button>
       <button id="exportXlsxBobinesBtn" class="btn-primary" style="display:none">Envoi par mail des bobines aux achats</button>
@@ -143,6 +144,17 @@
       </div>
     </div>
     
+<section id="stockOverview" hidden style="margin:20px 0;padding:16px;border:1px solid #ccc;border-radius:8px;scroll-margin-top:60px">
+      <h2>État des stocks</h2>
+      <p>Références suivies ER-MG et ER-MP, indépendamment des filtres de l'historique. Couverture basée sur les sorties des 30 derniers jours.</p>
+      <div class="search-filter-container">
+        <label>Produit <input id="stockSearch" class="filter-input" type="search" placeholder="Code ou désignation"></label>
+        <label>Magasin <select id="stockMagasin" class="filter-input"><option value="">Tous</option><option>ER-MG</option><option>ER-MP</option></select></label>
+        <label>État <select id="stockStatus" class="filter-input"><option value="">Tous</option><option value="rupture">Rupture</option><option value="bas">À commander</option><option value="ok">Correct</option><option value="max">Max atteint</option></select></label>
+      </div>
+      <p id="stockSummary" role="status"></p>
+      <div class="table-responsive"><table><thead><tr><th>Code</th><th>Désignation</th><th>Magasin</th><th>Unité</th><th>Stock actuel</th><th>Min.</th><th>Max.</th><th>Couverture</th><th>État</th></tr></thead><tbody id="stockOverviewRows"></tbody></table></div>
+    </section>
 <div id="statsContainer" class="stats-container">
   <!-- Carte 1 : Total -->
   <div class="stat-card" data-tooltip="Total des enregistrements du service">
