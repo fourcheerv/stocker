@@ -747,10 +747,7 @@ function filterData() {
       latestStock.stockActuel,
       latestStock.stockMin,
       latestStock.stockMax,
-        parseNonNegativeNumber(
-        latestStock.latestDoc.quantité_consommee ?? latestStock.latestDoc.quantite_consommee,
         0
-      )
       );
 
       if (commandeFilter === 'oui' && !shouldOrder) {
@@ -823,7 +820,7 @@ function renderTable() {
       <td>${doc.date_sortie ? formatDateForDisplay(doc.date_sortie) : formatDateForDisplay(doc._id)}</td>
       <td>${doc.code_produit || ''}</td>
       ${hideBobinesColumns ? '' : `<td class="designation-cell" title="${doc.designation || ''}">${doc.designation || ''}</td>`}
-      <td>${doc.quantité_consommee ?? doc.quantite_consommee ?? ''}</td>
+      <td>${doc.type_mouvement === 'entree' ? '+' + Number(doc.quantite_receptionnee || 0) : doc.quantité_consommee ?? doc.quantite_consommee ?? ''}</td>
       ${hideBobinesColumns ? '' : `<td>${doc.unites || ''}</td>`}
       ${hideBobinesColumns ? '' : `<td>${doc.a_commander || ''}</td>`}
       ${hideBobinesColumns ? '' : `<td>${doc.magasin || ''}</td>`}
@@ -863,6 +860,7 @@ function getNumericValue(...values) {
 }
 
 function getQuantityValue(doc) {
+  if (doc.type_mouvement === 'entree') return 0;
   return getNumericValue(doc.quantité_consommee, doc.quantite_consommee) || 0;
 }
 
@@ -1266,7 +1264,7 @@ function setupEditModal(doc) {
 
 function generateEditFields(doc) {
   let fields = '';
-  const excludedFields = ['_id', '_rev', 'axe1', 'type', 'photos'];
+  const excludedFields = ['_id', '_rev', 'axe1', 'type', 'type_mouvement', 'photos'];
   // Vérifier si c'est une bobine
   const isBobine = doc.axe1 === 'BOB329' || doc.type === 'bobine';
   
@@ -1322,7 +1320,7 @@ async function saveEditedDoc(docId) {
     
     inputs.forEach(input => {
       const key = input.id.replace('edit_', '');
-      if (['a_commander', 'axe1', 'type', '_id', '_rev'].includes(key)) return;
+      if (['a_commander', 'axe1', 'type', 'type_mouvement', '_id', '_rev'].includes(key)) return;
       if (input.type === 'datetime-local') {
         doc[key] = input.value ? new Date(input.value).toISOString() : '';
       } else {
@@ -1511,7 +1509,7 @@ function exportToCSV() {
   let csvContent = "\uFEFF";
   csvContent += headers.join(";") + "\r\n";
   
-  filteredDocs.forEach(doc => {
+  filteredDocs.filter(doc => doc.type_mouvement !== 'entree').forEach(doc => {
     const row = [
       doc.code_produit || '',
       doc.quantité_consommee ?? doc.quantite_consommee ?? '',
