@@ -77,7 +77,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const result = await window.StockerAuth.login(selectedService, passwordInput.value);
     if (result.success) {
       if (result.mode === "offline" && result.warning) {
-        sessionStorage.setItem("postLoginMessage", result.warning);
+        window.StockerAuth.sessionStore.setItem("postLoginMessage", result.warning);
       }
       window.location.href = selectedService.redirect;
       return;
