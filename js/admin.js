@@ -647,7 +647,9 @@ function handleTableClick(e) {
 
 function resetFilters() {
   document.getElementById('searchInput').value = '';
-  document.getElementById('filterSelect').value = '';
+  const account = sessionStorage.getItem('currentAccount');
+  const accountFilter = document.getElementById('filterSelect');
+  accountFilter.value = account === 'Admin' && !accountFilter.disabled ? '' : (account || '');
   document.getElementById('dateFilter').value = new Date().toISOString().split('T')[0];
   document.getElementById('clearDateFilter').hidden = false;
   document.getElementById('commandeFilter').value = '';
@@ -670,7 +672,7 @@ async function loadData() {
     );
 
     allDocs = docs
-      .filter(doc => doc.type !== 'stock_state')
+      .filter(doc => doc.type !== 'stock_state' && canViewAccountDocument(doc))
       .sort((a, b) => new Date(b._id) - new Date(a._id));
     
     filterData();
@@ -678,6 +680,14 @@ async function loadData() {
     console.error("Erreur lors du chargement:", error);
     alert("Erreur lors du chargement des données");
   }
+}
+
+function canViewAccountDocument(doc) {
+  const account = sessionStorage.getItem('currentAccount');
+  if (account === 'Admin') return true;
+  if (!account) return false;
+  if (doc.axe1 === 'BOB329' || doc.type === 'bobine') return account === 'BOB329';
+  return doc.axe1 === account;
 }
 
 function filterData() {
@@ -694,6 +704,7 @@ function filterData() {
   );
 
   filteredDocs = allDocs.filter(doc => {
+    if (!canViewAccountDocument(doc)) return false;
     const rawCode = doc.code_produit ?? doc.codeproduit;
     const normalizedCode = rawCode ? String(rawCode).trim().toLowerCase() : '';
 
@@ -1707,6 +1718,9 @@ async function confirmDelete(docId) {
 async function deleteDocs(docIds) {
   try {
     const docs = await Promise.all(docIds.map(id => localDB.get(id)));
+    if (docs.some(doc => !canViewAccountDocument(doc))) {
+      throw new Error('Suppression interdite pour ce compte');
+    }
     const toDelete = docs.map(doc => ({ _id: doc._id, _rev: doc._rev, _deleted: true }));
     await localDB.bulkDocs(toDelete);
     alert(`${docIds.length} élément(s) supprimé(s) avec succès`);
