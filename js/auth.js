@@ -9,7 +9,7 @@ const StockerAuth = (() => {
   if (isTest) document.addEventListener("DOMContentLoaded", () => {
     const banner = document.createElement("div");
     banner.textContent = "TEST — données locales uniquement — mot de passe de démonstration : test";
-    banner.style.cssText = "position:sticky;top:0;z-index:10000;background:#a65a00;color:white;padding:10px;text-align:center;font-weight:bold";
+    banner.style.cssText = "position:fixed;top:0;left:0;right:0;z-index:10000;background:#a65a00;color:white;padding:8px;text-align:center;font-weight:bold;font-size:13px";
     document.body.prepend(banner);
   });
   const AUTH_CACHE_KEY = "stocker-auth-cache-v1";
