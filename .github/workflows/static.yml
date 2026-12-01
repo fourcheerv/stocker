@@ -1,0 +1,55 @@
+name: Publication Stocker PROD et TEST
+
+on:
+  push:
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Recuperer la production
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: production
+
+      - name: Recuperer la version test
+        uses: actions/checkout@v4
+        with:
+          ref: develop
+          path: develop
+
+      - name: Preparer les deux versions
+        run: |
+          mkdir -p site/test
+          rsync -a --exclude='.git' --exclude='.github' production/ site/
+          rsync -a --exclude='.git' --exclude='.github' develop/ site/test/
+          touch site/.nojekyll
+
+      - name: Configurer GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Envoyer les fichiers
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Publier Stocker
+        id: deployment
+        uses: actions/deploy-pages@v4
