@@ -77,6 +77,7 @@ async function sendDocsToPurchasingEmail({
   bodyText,
   to = PURCHASE_EMAIL_TO
 }) {
+  if (window.StockerAuth.isTest) throw new Error('Envoi de mail désactivé en test');
   if (!Array.isArray(docs) || docs.length === 0) {
     throw new Error("Aucune donnée à exporter");
   }
