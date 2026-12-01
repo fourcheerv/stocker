@@ -833,7 +833,7 @@ function renderTable() {
       <td>${doc.date_sortie ? formatDateForDisplay(doc.date_sortie) : formatDateForDisplay(doc._id)}</td>
       <td>${doc.code_produit || ''}</td>
       ${hideBobinesColumns ? '' : `<td class="designation-cell" title="${doc.designation || ''}">${doc.designation || ''}</td>`}
-      <td>${doc.type_mouvement === 'entree' ? '+' + Number(doc.quantite_receptionnee || 0) : doc.quantité_consommee ?? doc.quantite_consommee ?? ''}</td>
+      <td>${doc.type_mouvement === 'regularisation' ? 'Régul. ' + (Number(doc.ecart_stock) > 0 ? '+' : '') + Number(doc.ecart_stock || 0) : doc.type_mouvement === 'entree' ? '+' + Number(doc.quantite_receptionnee || 0) : doc.quantité_consommee ?? doc.quantite_consommee ?? ''}</td>
       ${hideBobinesColumns ? '' : `<td>${doc.unites || ''}</td>`}
       ${hideBobinesColumns ? '' : `<td>${doc.a_commander || ''}</td>`}
       ${hideBobinesColumns ? '' : `<td>${doc.magasin || ''}</td>`}
@@ -873,7 +873,7 @@ function getNumericValue(...values) {
 }
 
 function getQuantityValue(doc) {
-  if (doc.type_mouvement === 'entree') return 0;
+  if (!isConsumptionExport(doc)) return 0;
   return getNumericValue(doc.quantité_consommee, doc.quantite_consommee) || 0;
 }
 
