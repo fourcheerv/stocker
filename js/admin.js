@@ -1499,9 +1499,14 @@ function formatFieldName(key) {
   return names[key] || key.replace(/_/g, ' ');
 }
 
+function isConsumptionExport(doc) {
+  return !doc.type_mouvement || doc.type_mouvement === 'sortie';
+}
+
 function exportToCSV() {
-  if (filteredDocs.length === 0) {
-    alert("Aucune donnée à exporter");
+  const sorties = filteredDocs.filter(isConsumptionExport);
+  if (sorties.length === 0) {
+    alert("Aucune sortie à exporter");
     return;
   }
 
@@ -1509,7 +1514,7 @@ function exportToCSV() {
   let csvContent = "\uFEFF";
   csvContent += headers.join(";") + "\r\n";
   
-  filteredDocs.filter(doc => doc.type_mouvement !== 'entree').forEach(doc => {
+  sorties.forEach(doc => {
     const row = [
       doc.code_produit || '',
       doc.quantité_consommee ?? doc.quantite_consommee ?? '',
@@ -1552,7 +1557,7 @@ function generateCSVContent() {
   let csvContent = "\uFEFF";
   csvContent += headers.join(";") + "\r\n";
   
-  filteredDocs.forEach(doc => {
+  filteredDocs.filter(isConsumptionExport).forEach(doc => {
     const row = [
       doc.code_produit || '',
       doc.quantité_consommee || '',
@@ -1580,8 +1585,9 @@ async function exportAndSendEmail() {
   try {
     checkAuth();
     
-    if (filteredDocs.length === 0) {
-      alert("Aucune donnée à exporter");
+    const sorties = filteredDocs.filter(isConsumptionExport);
+    if (sorties.length === 0) {
+      alert("Aucune sortie à exporter");
       return;
     }
 
@@ -1594,7 +1600,7 @@ async function exportAndSendEmail() {
     filename += '.csv';
 
     await sendDocsToPurchasingEmail({
-      docs: filteredDocs,
+      docs: sorties,
       filename,
       subject: `Export Stocks ${dateStr}${magasinFilter ? ` (${magasinFilter})` : ''}`,
       bodyText: 'Veuillez trouver ci-joint l\'export des stocks.'
