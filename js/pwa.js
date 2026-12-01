@@ -1,4 +1,5 @@
 (function () {
+  if (!(location.hostname === "fourcheerv.github.io" && location.pathname.startsWith("/stocker/") && !location.pathname.startsWith("/stocker/test/"))) return;
   let deferredInstallPrompt = null;
 
   function isStandalone() {
