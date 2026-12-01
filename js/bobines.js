@@ -12,7 +12,7 @@ const COUCHDB_DB_URL = `${COUCHDB_BASE_URL}/stocks`;
    DATABASE
 ======================= */
 
-const localDB = new PouchDB("stocks");
+const localDB = new PouchDB(window.StockerAuth.localDbName);
 let remoteDB = null;
 let syncHandler = null;
 
@@ -21,6 +21,7 @@ function clearClientSession() {
 }
 
 function setupRemoteDB() {
+  if (window.StockerAuth.isTest) throw new Error('CouchDB désactivé en test');
   if (remoteDB) return remoteDB;
 
   remoteDB = new PouchDB(COUCHDB_DB_URL, {
@@ -39,7 +40,7 @@ function setupRemoteDB() {
 }
 
 async function handleSyncAuthError() {
-  const restored = await window.StockerAuth.tryRestoreRemoteSession(sessionStorage.getItem("currentAccount"));
+  const restored = await window.StockerAuth.tryRestoreRemoteSession(window.StockerAuth.sessionStore.getItem("currentAccount"));
   if (!restored && navigator.onLine !== false) {
     alert("Session CouchDB expirée. Veuillez vous reconnecter.");
     await logout();
@@ -47,6 +48,7 @@ async function handleSyncAuthError() {
 }
 
 function startSync() {
+  if (window.StockerAuth.isTest) return;
   if (syncHandler) return;
 
   syncHandler = localDB.sync(setupRemoteDB(), { live: true, retry: true })
@@ -435,10 +437,10 @@ function initializeVoiceInputSupport() {
 ======================= */
 
 window.addEventListener("DOMContentLoaded", async () => {
-  currentAccount = sessionStorage.getItem("currentAccount");
+  currentAccount = window.StockerAuth.sessionStore.getItem("currentAccount");
   if (!(await ensureAuthenticatedSession())) return;
 
-  currentAccount = sessionStorage.getItem("currentAccount");
+  currentAccount = window.StockerAuth.sessionStore.getItem("currentAccount");
 
   window.addEventListener("online", async () => {
     await window.StockerAuth.tryRestoreRemoteSession(currentAccount);
@@ -449,7 +451,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   document.getElementById("axe1").value = currentAccount;
   document.getElementById("currentUserLabel").textContent =
-    sessionStorage.getItem("currentServiceName") || currentAccount;
+    window.StockerAuth.sessionStore.getItem("currentServiceName") || currentAccount;
   initializeVoiceInputSupport();
 
   const adminLink = document.getElementById("adminLink");
