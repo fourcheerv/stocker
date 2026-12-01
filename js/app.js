@@ -9,7 +9,7 @@ const COUCHDB_BASE_URL = window.StockerAuth.COUCHDB_BASE_URL;
 const COUCHDB_DB_URL = `${COUCHDB_BASE_URL}/stocks`;
 
 // Configuration PouchDB
-const localDB = new PouchDB("stocks");
+const localDB = new PouchDB(window.StockerAuth.localDbName);
 let remoteDB = null;
 let syncHandler = null;
 
@@ -34,12 +34,13 @@ function hideSubmitStatus() {
 }
 
 async function confirmRemoteSync(docId, expectedRev, successMessage) {
+  if (window.StockerAuth.isTest) { updateSubmitStatus('is-ok', 'Enregistré localement (test)'); return; }
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
     updateSubmitStatus("is-warning", "Enregistrement effectue. Synchronisation avec la base distante en attente de connexion.");
     return;
   }
 
-  await window.StockerAuth.tryRestoreRemoteSession(sessionStorage.getItem("currentAccount"));
+  await window.StockerAuth.tryRestoreRemoteSession(window.StockerAuth.sessionStore.getItem("currentAccount"));
 
   updateSubmitStatus("is-syncing", "Enregistrement effectue. Verification de la synchronisation avec la base distante en cours...");
 
@@ -55,7 +56,7 @@ async function confirmRemoteSync(docId, expectedRev, successMessage) {
       }
     } catch (error) {
       if (error.status === 401 || error.name === "unauthorized") {
-        const restored = await window.StockerAuth.tryRestoreRemoteSession(sessionStorage.getItem("currentAccount"));
+        const restored = await window.StockerAuth.tryRestoreRemoteSession(window.StockerAuth.sessionStore.getItem("currentAccount"));
         if (!restored) {
           break;
         }
@@ -75,6 +76,7 @@ function clearClientSession() {
 }
 
 function setupRemoteDB() {
+  if (window.StockerAuth.isTest) throw new Error('CouchDB désactivé en test');
   if (remoteDB) return remoteDB;
 
   remoteDB = new PouchDB(COUCHDB_DB_URL, {
@@ -93,7 +95,7 @@ function setupRemoteDB() {
 }
 
 async function handleSyncAuthError() {
-  const restored = await window.StockerAuth.tryRestoreRemoteSession(sessionStorage.getItem("currentAccount"));
+  const restored = await window.StockerAuth.tryRestoreRemoteSession(window.StockerAuth.sessionStore.getItem("currentAccount"));
   if (!restored && navigator.onLine !== false) {
     alert("Session CouchDB expirée. Veuillez vous reconnecter.");
     await logout();
@@ -101,6 +103,7 @@ async function handleSyncAuthError() {
 }
 
 function startSync() {
+  if (window.StockerAuth.isTest) return;
   if (syncHandler) return;
 
   syncHandler = localDB.sync(setupRemoteDB(), { live: true, retry: true })
@@ -354,13 +357,13 @@ async function logout() {
 
 // Gestion de la session
 window.addEventListener("DOMContentLoaded", async () => {
-  currentAccount = sessionStorage.getItem('currentAccount');
+  currentAccount = window.StockerAuth.sessionStore.getItem('currentAccount');
 
   if (!(await ensureAuthenticatedSession())) {
     return;
   }
 
-  currentAccount = sessionStorage.getItem("currentAccount");
+  currentAccount = window.StockerAuth.sessionStore.getItem("currentAccount");
 
   window.addEventListener("online", async () => {
     await window.StockerAuth.tryRestoreRemoteSession(currentAccount);
@@ -385,8 +388,8 @@ window.addEventListener("DOMContentLoaded", async () => {
 });
 
 function updateUserInterface() {
-  const currentAccount = sessionStorage.getItem('currentAccount');
-  const currentServiceName = sessionStorage.getItem('currentServiceName') || getAxe1Label(currentAccount);
+  const currentAccount = window.StockerAuth.sessionStore.getItem('currentAccount');
+  const currentServiceName = window.StockerAuth.sessionStore.getItem('currentServiceName') || getAxe1Label(currentAccount);
   
   // Mettre à jour l'affichage du compte
   document.getElementById('currentUserLabel').textContent = currentServiceName;
@@ -659,7 +662,7 @@ document.getElementById("chooseGalleryBtn").addEventListener("click", () => docu
 document.getElementById("stockForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   
-  if (!currentAccount || sessionStorage.getItem("authenticated") !== "true") {
+  if (!currentAccount || window.StockerAuth.sessionStore.getItem("authenticated") !== "true") {
     alert("Veuillez vous authentifier avant de soumettre le formulaire");
     window.location.href = 'login.html';
     return;
@@ -751,10 +754,10 @@ document.getElementById("stockForm").addEventListener("submit", async (e) => {
     await upsertStockState(codeProduit, stockApres, stockMin, stockMax);
     alert("Stock enregistre !");
 
-    const postLoginMessage = sessionStorage.getItem("postLoginMessage");
+    const postLoginMessage = window.StockerAuth.sessionStore.getItem("postLoginMessage");
     if (postLoginMessage) {
       updateSubmitStatus("is-warning", postLoginMessage);
-      sessionStorage.removeItem("postLoginMessage");
+      window.StockerAuth.sessionStore.removeItem("postLoginMessage");
     } else {
       updateSubmitStatus("is-pending", "Stock enregistre. Synchronisation avec la base distante en cours...");
     }
