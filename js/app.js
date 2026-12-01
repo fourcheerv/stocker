@@ -166,7 +166,7 @@ function setStockFields({ stockActuel, stockMin, stockMax }) {
 
 function getStockStatus(stockActuel, stockMin, stockMax, quantiteConsommee) {
   const stockApres = Math.max(0, stockActuel - quantiteConsommee);
-  const isMaxReached = stockMax > 0 && stockActuel >= stockMax;
+  const isMaxReached = stockMax > 0 && stockApres >= stockMax;
   const safetyZone = stockMax > stockMin ? Math.max(1, Math.round((stockMax - stockMin) * 0.2)) : 1;
   const isNearMin = stockApres > stockMin && stockApres <= stockMin + safetyZone;
 
@@ -222,7 +222,8 @@ function updateCommanderFieldFromStock() {
   const stockMin = parseNonNegativeNumber(document.getElementById("stock_min").value);
   const stockMax = parseNonNegativeNumber(document.getElementById("stock_max").value);
   const quantiteConsommee = parseNonNegativeNumber(document.getElementById("quantité_consommee").value);
-  const status = getStockStatus(stockActuel, stockMin, stockMax, quantiteConsommee);
+  const entree = document.getElementById('type_mouvement').value === 'entree';
+  const status = getStockStatus(entree ? stockActuel + quantiteConsommee : stockActuel, stockMin, stockMax, entree ? 0 : quantiteConsommee);
   document.getElementById("a_commander").value = status.shouldOrder ? "Oui" : "Non";
   updateStockAlert(status);
 }
@@ -369,9 +370,23 @@ window.addEventListener("DOMContentLoaded", async () => {
     await window.StockerAuth.tryRestoreRemoteSession(currentAccount);
   });
 
-  setupRemoteDB();
-  startSync();
+  if (!window.StockerAuth.isTest) { setupRemoteDB(); startSync(); }
 
+  const movement = document.getElementById('type_mouvement');
+  const allowed = ['Admin','SCT=E760329','SCT=E762329'].includes(currentAccount);
+  document.getElementById('movementGroup').hidden = !allowed;
+  document.getElementById('movementGroup').style.display = allowed ? '' : 'none';
+  movement.disabled = !allowed;
+  function refreshMovement() {
+    const entry = allowed && movement.value === 'entree';
+    document.getElementById('receiptFields').hidden = !entry;
+    document.getElementById('receiptFields').style.display = entry ? '' : 'none';
+    document.querySelector('label[for="quantité_consommee"]').textContent = entry ? 'Quantité réceptionnée' : 'Quantité consommée';
+    updateCommanderFieldFromStock();
+  }
+  movement.addEventListener('change', refreshMovement);
+  document.getElementById('stockForm').addEventListener('reset', () => setTimeout(refreshMovement, 0));
+  refreshMovement();
   // Mise à jour de l'interface utilisateur
   updateUIForUserRole(); 
   updateUserInterface();
@@ -702,15 +717,16 @@ document.getElementById("stockForm").addEventListener("submit", async (e) => {
     return;
   }
 
-  if (quantiteConsommee > stockActuel) {
+  const entree = form.get('type_mouvement') === 'entree' && ['Admin','SCT=E760329','SCT=E762329'].includes(currentAccount);
+  if (!entree && quantiteConsommee > stockActuel) {
     alert("Déstockage impossible : la quantité dépasse le stock actuel.");
     isSubmitting = false;
     restoreSelectedScanMode();
     return;
   }
 
-  const stockApres = stockActuel - quantiteConsommee;
-  const status = getStockStatus(stockActuel, stockMin, stockMax, quantiteConsommee);
+  const stockApres = stockActuel + (entree ? quantiteConsommee : -quantiteConsommee);
+  const status = getStockStatus(stockApres, stockMin, stockMax, 0);
   const record = { 
     _id: new Date().toISOString(), 
     photos: [],
@@ -726,7 +742,10 @@ document.getElementById("stockForm").addEventListener("submit", async (e) => {
   });
 
   record.code_produit = codeProduit;
-  record.quantité_consommee = quantiteConsommee;
+  record.type_mouvement = entree ? 'entree' : 'sortie';
+  record.quantité_consommee = entree ? 0 : quantiteConsommee;
+  if (entree) record.quantite_receptionnee = quantiteConsommee;
+  else for (const key of ['fournisseur','numero_commande','numero_bl']) delete record[key];
   record.stock_avant = stockActuel;
   record.stock_apres = stockApres;
   record.stock_actuel = stockApres;
