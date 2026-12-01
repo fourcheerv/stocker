@@ -1973,12 +1973,6 @@ function chunkSplit(str, length) {
 
 
 
-
-js/admin.js
-
-
-
-
 function renderStockOverview() {
   const panel = document.getElementById('stockOverview');
   if (!panel || panel.hidden) return;
