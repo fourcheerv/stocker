@@ -223,7 +223,8 @@ function updateCommanderFieldFromStock() {
   const stockMax = parseNonNegativeNumber(document.getElementById("stock_max").value);
   const quantiteConsommee = parseNonNegativeNumber(document.getElementById("quantité_consommee").value);
   const entree = document.getElementById('type_mouvement').value === 'entree';
-  const status = getStockStatus(entree ? stockActuel + quantiteConsommee : stockActuel, stockMin, stockMax, entree ? 0 : quantiteConsommee);
+  const regularisation = document.getElementById('type_mouvement').value === 'regularisation';
+  const status = getStockStatus(regularisation ? quantiteConsommee : entree ? stockActuel + quantiteConsommee : stockActuel, stockMin, stockMax, entree || regularisation ? 0 : quantiteConsommee);
   document.getElementById("a_commander").value = status.shouldOrder ? "Oui" : "Non";
   updateStockAlert(status);
 }
@@ -381,7 +382,12 @@ window.addEventListener("DOMContentLoaded", async () => {
     const entry = allowed && movement.value === 'entree';
     document.getElementById('receiptFields').hidden = !entry;
     document.getElementById('receiptFields').style.display = entry ? '' : 'none';
-    document.querySelector('label[for="quantité_consommee"]').textContent = entry ? 'Quantité réceptionnée' : 'Quantité consommée';
+    const correction = allowed && movement.value === 'regularisation';
+    document.querySelector('label[for="quantité_consommee"]').textContent = correction ? 'Stock physique constaté' : entry ? 'Quantité réceptionnée' : 'Quantité consommée';
+    document.getElementById('quantité_consommee').min = correction ? '0' : '1';
+    document.getElementById('stock_actuel').readOnly = correction;
+    document.getElementById('stock_min').readOnly = correction;
+    document.getElementById('stock_max').readOnly = correction;
     updateCommanderFieldFromStock();
   }
   movement.addEventListener('change', refreshMovement);
@@ -703,7 +709,24 @@ document.getElementById("stockForm").addEventListener("submit", async (e) => {
     return;
   }
 
-  if (!quantiteConsommee || quantiteConsommee <= 0) {
+  const regularisation = form.get('type_mouvement') === 'regularisation' && ['Admin','SCT=E760329','SCT=E762329'].includes(currentAccount);
+  if (regularisation) {
+    const raw = String(form.get('quantité_consommee') ?? '').trim();
+    const reason = String(form.get('remarques') || '').trim();
+    let state;
+    try { state = await localDB.get(getStockStateDocId(normalizedCodeProduit)); } catch (err) {
+      alert('Régularisation impossible : aucun état de stock disponible ou erreur de lecture.');
+      isSubmitting = false; restoreSelectedScanMode(); return;
+    }
+    if (!raw || !Number.isFinite(Number(raw)) || Number(raw) < 0 || !reason || Number(state.stock_actuel) !== stockActuel || Number(state.stock_min) !== stockMin || Number(state.stock_max) !== stockMax || quantiteConsommee === stockActuel) {
+      alert('Vérifiez le stock actuel, saisissez un stock physique différent et indiquez le motif dans les remarques. Rechargez le produit si le stock a changé.');
+      isSubmitting = false; restoreSelectedScanMode(); return;
+    }
+    if (!confirm('Confirmer la régularisation de ' + stockActuel + ' à ' + quantiteConsommee + ' ?')) {
+      isSubmitting = false; restoreSelectedScanMode(); return;
+    }
+  }
+  if (!regularisation && (!quantiteConsommee || quantiteConsommee <= 0)) {
     alert("La quantité déstockée doit être supérieure à 0.");
     isSubmitting = false;
     restoreSelectedScanMode();
@@ -718,14 +741,14 @@ document.getElementById("stockForm").addEventListener("submit", async (e) => {
   }
 
   const entree = form.get('type_mouvement') === 'entree' && ['Admin','SCT=E760329','SCT=E762329'].includes(currentAccount);
-  if (!entree && quantiteConsommee > stockActuel) {
+  if (!regularisation && !entree && quantiteConsommee > stockActuel) {
     alert("Déstockage impossible : la quantité dépasse le stock actuel.");
     isSubmitting = false;
     restoreSelectedScanMode();
     return;
   }
 
-  const stockApres = stockActuel + (entree ? quantiteConsommee : -quantiteConsommee);
+  const stockApres = regularisation ? quantiteConsommee : stockActuel + (entree ? quantiteConsommee : -quantiteConsommee);
   const status = getStockStatus(stockApres, stockMin, stockMax, 0);
   const record = { 
     _id: new Date().toISOString(), 
@@ -742,8 +765,9 @@ document.getElementById("stockForm").addEventListener("submit", async (e) => {
   });
 
   record.code_produit = codeProduit;
-  record.type_mouvement = entree ? 'entree' : 'sortie';
-  record.quantité_consommee = entree ? 0 : quantiteConsommee;
+  record.type_mouvement = regularisation ? 'regularisation' : entree ? 'entree' : 'sortie';
+  record.quantité_consommee = entree || regularisation ? 0 : quantiteConsommee;
+  if (regularisation) record.ecart_stock = stockApres - stockActuel;
   if (entree) record.quantite_receptionnee = quantiteConsommee;
   else for (const key of ['fournisseur','numero_commande','numero_bl']) delete record[key];
   record.stock_avant = stockActuel;
