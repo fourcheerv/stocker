@@ -563,10 +563,19 @@ function setupEventListeners() {
     filterData();
   });
   
-  document.getElementById('dateFilter').addEventListener('change', () => {
+  const dateFilter = document.getElementById('dateFilter');
+  const clearDateFilter = document.getElementById('clearDateFilter');
+  const updateDateFilter = () => {
+    clearDateFilter.hidden = !dateFilter.value;
     currentPage = 1;
     filterData();
+  };
+  dateFilter.addEventListener('change', updateDateFilter);
+  clearDateFilter.addEventListener('click', () => {
+    dateFilter.value = '';
+    updateDateFilter();
   });
+  clearDateFilter.hidden = !dateFilter.value;
   
   document.getElementById('commandeFilter').addEventListener('change', async () => {
     currentPage = 1;
@@ -640,6 +649,7 @@ function resetFilters() {
   document.getElementById('searchInput').value = '';
   document.getElementById('filterSelect').value = '';
   document.getElementById('dateFilter').value = new Date().toISOString().split('T')[0];
+  document.getElementById('clearDateFilter').hidden = false;
   document.getElementById('commandeFilter').value = '';
   document.getElementById('magasinFilter').value = '';
   currentPage = 1;
