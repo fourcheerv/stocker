@@ -229,57 +229,53 @@ function updateCommanderFieldFromStock() {
   updateStockAlert(status);
 }
 
+let stockLoadSequence = 0;
+let loadedStockCode = '';
+let existingStock = false;
+
+function refreshStockLock() {
+  const correction = document.getElementById('type_mouvement').value === 'regularisation';
+  const field = document.getElementById('stock_actuel');
+  field.readOnly = existingStock || correction || loadedStockCode !== normalizeProductCode(document.getElementById('code_produit').value);
+  field.title = field.readOnly ? 'Stock calculé : utilisez une entrée, une sortie ou une régularisation.' : 'Stock initial du nouveau produit';
+}
+
+async function readExistingStock(code) {
+  try {
+    return await localDB.get(getStockStateDocId(code));
+  } catch (error) {
+    if (error.status !== 404) throw error;
+  }
+  const result = await localDB.allDocs({include_docs:true});
+  return result.rows.map(row => row.doc).filter(doc => doc && doc.type !== 'stock_state' && doc.type !== 'bobine' && doc.axe1 !== 'BOB329' && !String(doc._id).startsWith('_design') && normalizeProductCode(doc.code_produit || doc.codeproduit) === code)
+    .sort((a,b) => new Date(b.date_sortie || b._id) - new Date(a.date_sortie || a._id))[0] || null;
+}
+
 async function loadStockStateForCode(code, excelRow = null) {
+  const seq = ++stockLoadSequence;
   const normalizedCode = normalizeProductCode(code);
-  if (!normalizedCode) {
-    setStockFields({ stockActuel: 0, stockMin: 0, stockMax: 0 });
-    return;
-  }
-
-  const fallbackMin = excelRow ? getNumberFromRow(excelRow, ["Stock Min", "Stock_Min", "Stock minimum"], 0) : 0;
-  const fallbackMax = excelRow ? getNumberFromRow(excelRow, ["Stock Max", "Stock_Max", "Stock maximum"], 0) : 0;
-  const fallbackCurrent = excelRow ? getNumberFromRow(excelRow, ["Stock", "Stock Actuel", "Stock_Actuel", "Stock actuel", "Stock initial"], 0) : 0;
-  let resolvedStock = {
-    stockActuel: fallbackCurrent,
-    stockMin: fallbackMin,
-    stockMax: fallbackMax
+  loadedStockCode = '';
+  existingStock = true;
+  refreshStockLock();
+  const fallback = {
+    stockActuel: excelRow ? getNumberFromRow(excelRow, ["Stock", "Stock Actuel", "Stock_Actuel", "Stock actuel", "Stock initial"], 0) : 0,
+    stockMin: excelRow ? getNumberFromRow(excelRow, ["Stock Min", "Stock_Min", "Stock minimum"], 0) : 0,
+    stockMax: excelRow ? getNumberFromRow(excelRow, ["Stock Max", "Stock_Max", "Stock maximum"], 0) : 0
   };
-
   try {
-    const docs = await localDB.allDocs({ include_docs: true });
-    const latestRecord = docs.rows
-      .map((row) => row.doc)
-      .filter((doc) => {
-        if (!doc || doc.type === "stock_state" || String(doc._id || "").startsWith("_design")) return false;
-        return normalizeProductCode(doc.code_produit || doc.codeproduit) === normalizedCode;
-      })
-      .sort((a, b) => new Date(b.date_sortie || b._id).getTime() - new Date(a.date_sortie || a._id).getTime())[0];
-
-    if (latestRecord) {
-      resolvedStock = {
-        stockActuel: parseNonNegativeNumber(latestRecord.stock_actuel, fallbackCurrent),
-        stockMin: parseNonNegativeNumber(latestRecord.stock_min, fallbackMin),
-        stockMax: parseNonNegativeNumber(latestRecord.stock_max, fallbackMax)
-      };
-      setStockFields(resolvedStock);
-    }
+    const state = normalizedCode ? await readExistingStock(normalizedCode) : null;
+    if (seq !== stockLoadSequence || normalizedCode !== normalizeProductCode(document.getElementById('code_produit').value)) return;
+    existingStock = !!state;
+    loadedStockCode = normalizedCode;
+    setStockFields(state ? {
+      stockActuel: parseNonNegativeNumber(state.stock_actuel ?? state.stock_apres, fallback.stockActuel),
+      stockMin: parseNonNegativeNumber(state.stock_min, fallback.stockMin),
+      stockMax: parseNonNegativeNumber(state.stock_max, fallback.stockMax)
+    } : fallback);
+    refreshStockLock();
   } catch (error) {
-    console.error("Erreur chargement dernier enregistrement stock :", error);
-  }
-
-  try {
-    const stateDoc = await localDB.get(getStockStateDocId(normalizedCode));
-    setStockFields({
-      stockActuel: parseNonNegativeNumber(stateDoc.stock_actuel, fallbackCurrent),
-      stockMin: parseNonNegativeNumber(stateDoc.stock_min, fallbackMin),
-      stockMax: parseNonNegativeNumber(stateDoc.stock_max, fallbackMax)
-    });
-  } catch (error) {
-    if (error.status !== 404) {
-      console.error("Erreur chargement stock courant :", error);
-    }
-
-    setStockFields(resolvedStock);
+    console.error('Erreur lecture du stock', error);
+    if (seq === stockLoadSequence) { loadedStockCode = ''; refreshStockLock(); }
   }
 }
 
@@ -385,7 +381,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     const correction = allowed && movement.value === 'regularisation';
     document.querySelector('label[for="quantité_consommee"]').textContent = correction ? 'Stock physique constaté' : entry ? 'Quantité réceptionnée' : 'Quantité consommée';
     document.getElementById('quantité_consommee').min = correction ? '0' : '1';
-    document.getElementById('stock_actuel').readOnly = correction;
+    refreshStockLock();
     document.getElementById('stock_min').readOnly = correction;
     document.getElementById('stock_max').readOnly = correction;
     updateCommanderFieldFromStock();
@@ -709,6 +705,19 @@ document.getElementById("stockForm").addEventListener("submit", async (e) => {
     return;
   }
 
+  try {
+    if (loadedStockCode !== normalizedCodeProduit) throw new Error('Stock non chargé');
+    const latest = await readExistingStock(normalizedCodeProduit);
+    if (latest && Number(latest.stock_actuel ?? latest.stock_apres) !== stockActuel) {
+      await loadStockStateForCode(codeProduit);
+      throw new Error('Le stock a changé. Vérifiez la nouvelle valeur avant de recommencer.');
+    }
+    if (normalizeProductCode(document.getElementById('code_produit').value) !== normalizedCodeProduit) throw new Error('Produit modifié pendant la vérification');
+  } catch (error) {
+    alert(error.message || 'Impossible de vérifier le stock.');
+    isSubmitting = false; restoreSelectedScanMode(); return;
+  }
+
   const regularisation = form.get('type_mouvement') === 'regularisation' && ['Admin','SCT=E760329','SCT=E762329'].includes(currentAccount);
   if (regularisation) {
     const raw = String(form.get('quantité_consommee') ?? '').trim();
@@ -823,6 +832,10 @@ function resetForm() {
   document.getElementById("previewContainer").innerHTML = "";
   updatePhotoCount();
   document.getElementById("code_produit").value = "";
+  ++stockLoadSequence;
+  loadedStockCode = "";
+  existingStock = false;
+  refreshStockLock();
   document.getElementById("designation").value = "";
   document.getElementById("axe1").value = currentAccount;
   document.getElementById("axe2").value = "SUP=SEMPQRLER";
