@@ -2006,7 +2006,7 @@ function renderStockOverview() {
   tbody.replaceChildren();
   const labels = {rupture:'Rupture', bas:'À commander', max:'Max atteint', ok:'Correct'};
   const priority = {rupture:0,bas:1,ok:2,max:3};
-  const shown = rows.filter(x => !status || x.state === status).sort((a,b) => priority[a.state]-priority[b.state] || a.code.localeCompare(b.code));
+  const shown = rows.filter(x => (!status || x.state === status) && (!reorderOnly || reorderProposal(x).needed)).sort((a,b) => priority[a.state]-priority[b.state] || a.code.localeCompare(b.code));
   for (const item of shown) {
     const tr = document.createElement('tr');
     const coverage = getCoverageDaysForProduct(item.code,item.stockActuel,stockCalculationDocs.filter(isConsumptionExport));
@@ -2017,6 +2017,10 @@ function renderStockOverview() {
     }
     tr.lastChild.style.fontWeight = 'bold';
     tr.lastChild.style.color = item.state === 'rupture' ? '#b91c1c' : item.state === 'bas' ? '#a65a00' : '#166534';
+    const orderCell = tr.insertCell();
+    const proposal = reorderProposal(item);
+    orderCell.textContent = proposal.invalid ? 'Seuils à vérifier' : proposal.qty === null ? 'Maximum à renseigner' : proposal.qty > 0 ? String(proposal.qty) + ' ' + (item.doc.unites || '') : '—';
+    if (proposal.needed) orderCell.style.fontWeight = 'bold';
     if (inventoryMode) {
       const td = tr.insertCell();
       const state = getStockStateForCode(item.code);
@@ -2062,7 +2066,7 @@ function renderStockOverview() {
   if (!shown.length) {
     const tr = tbody.insertRow();
     const td = tr.insertCell();
-    td.colSpan = inventoryMode ? 10 : 9;
+    td.colSpan = inventoryMode ? 11 : 10;
     td.textContent = 'Aucune référence suivie correspondant aux filtres.';
   }
 }
@@ -2072,6 +2076,16 @@ function setupStockOverview() {
   if (!button) return;
   if (isBobinesAccount()) { button.hidden = true; button.style.display = 'none'; return; }
   const panel = document.getElementById('stockOverview');
+  const header = panel.querySelector('thead tr');
+  const orderHeader = document.createElement('th'); orderHeader.textContent = 'Qté proposée'; header.append(orderHeader);
+  const controls = document.createElement('div');
+  const label = document.createElement('label');
+  const check = document.createElement('input'); check.type = 'checkbox';
+  label.append(check, ' Réapprovisionnements uniquement');
+  check.addEventListener('change', () => { reorderOnly = check.checked; renderStockOverview(); });
+  const exportButton = document.createElement('button'); exportButton.type = 'button'; exportButton.textContent = 'Exporter les propositions CSV';
+  exportButton.addEventListener('click', exportReorderProposals);
+  controls.append(label, exportButton); panel.prepend(controls);
   if (canInventory()) {
     const toggle = document.createElement('button'); toggle.type = 'button'; toggle.textContent = 'Démarrer un inventaire';
     panel.prepend(toggle);
@@ -2148,4 +2162,31 @@ async function validateInventory(item, draft) {
   const date = new Date().toISOString();
   const id = date + '-' + Math.random().toString(36).slice(2);
   await localDB.put({...state,stock_actuel:physical,updated_at:date,inventaires:{...state.inventaires,[id]:{date,stock_avant:before,stock_apres:physical,ecart:physical-before,motif:reason.trim(),compte:window.StockerAuth.sessionStore.getItem('currentAccount')}}});
+}
+
+let reorderOnly = false;
+function reorderProposal(item) {
+  const {stockActuel:a,stockMin:min,stockMax:max} = item;
+  if (![a,min,max].every(Number.isFinite) || a<0 || min<0 || max<0 || (max>0 && max<min)) return {needed:true,qty:null,invalid:true};
+  const needed = a===0 || a<=min;
+  return {needed,qty:needed ? (max>0 ? Math.max(0,Number((max-a).toFixed(8))) : null) : 0,invalid:false};
+}
+async function exportReorderProposals() {
+  try {
+    await loadData();
+    const search = document.getElementById('stockSearch').value.trim().toLowerCase();
+    const magasin = document.getElementById('stockMagasin').value;
+    const status = document.getElementById('stockStatus').value;
+    const items = buildLatestStockByProduct(allDocs.filter(d=>canViewAccountDocument(d)&&isTrackedMagasin(d.magasin)&&d.type!=='bobine'&&d.axe1!=='BOB329')).filter(x=>{
+      const d=x.latestDoc;
+      const state=x.stockActuel===0?'rupture':x.stockActuel<=x.stockMin?'bas':x.stockMax>0&&x.stockActuel>=x.stockMax?'max':'ok';
+      return (!status||state===status)&&(!magasin||String(d.magasin).trim().toUpperCase()===magasin)&&(!search||[x.code,d.designation].some(v=>String(v||'').toLowerCase().includes(search)))&&reorderProposal(x).needed;
+    });
+    if (!items.length) {alert('Aucune proposition pour ces filtres');return;}
+    const cell = v => {let t=String(v??'');if (/^[\s]*[=+@-]/.test(t)) t="'"+t;return '"'+t.replace(/"/g,'""')+'"';};
+    const lines=[['Code','Désignation','Magasin','Unité','Stock actuel','Minimum','Maximum','Quantité proposée','Observation']];
+    for(const x of items){const p=reorderProposal(x);lines.push([x.latestDoc.code_produit||x.code,x.latestDoc.designation,x.latestDoc.magasin,x.latestDoc.unites,x.stockActuel,x.stockMin,x.stockMax,p.qty,p.invalid?'Seuils incohérents':p.qty===null?'Maximum à renseigner':'Proposition à vérifier (commandes en cours non déduites)']);}
+    const url=URL.createObjectURL(new Blob(['\uFEFF'+lines.map(l=>l.map(cell).join(';')).join('\r\n')],{type:'text/csv;charset=utf-8'}));
+    const a=document.createElement('a');a.href=url;a.download='propositions_reapprovisionnement_'+formatDateForFilename(new Date())+'.csv';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  } catch(e){alert('Export impossible : '+e.message);}
 }
