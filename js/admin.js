@@ -1199,17 +1199,11 @@ function setupEditModal(doc) {
   // Réinitialiser les photos temporaires
   editModalPhotos = [];
   const editableDoc = { ...doc };
-  if (isTrackedMagasin(doc.magasin)) {
-    const stockValues = getResolvedStockValues(doc);
-    editableDoc.stock_actuel = stockValues.stockActuel;
-    editableDoc.stock_min = stockValues.stockMin;
-    editableDoc.stock_max = stockValues.stockMax;
-  }
-  
   const modalContent = `
     <div class="edit-modal-content">
       <span class="close-btn">&times;</span>
-      <h2>Modifier l'entrée</h2>
+      <h2>Modifier le mouvement</h2>
+      ${isTrackedMagasin(doc.magasin) ? '<p>Les quantités et niveaux de stock historiques sont verrouillés. Une correction de stock nécessite un mouvement distinct.</p>' : ''}
       <form id="editForm">
         ${generateEditFields(editableDoc)}
         
@@ -1269,10 +1263,16 @@ function setupEditModal(doc) {
 
   modal.querySelector('#saveEditBtn').addEventListener('click', async (e) => {
     e.preventDefault();
-    await saveEditedDoc(doc._id);
+    if (!(await saveEditedDoc(doc._id))) return;
     editModalPhotos = [];
     modalManager.closeCurrent();
   });
+}
+
+function canEditMovementField(doc, key) {
+  if (['_id','_rev','axe1','type','type_mouvement','photos','a_commander'].includes(key) || key.startsWith('_')) return false;
+  if (!isTrackedMagasin(doc.magasin)) return key !== 'magasin';
+  return ['remarques','fournisseur','numero_commande','numero_bl','axe2'].includes(key);
 }
 
 function generateEditFields(doc) {
@@ -1287,7 +1287,7 @@ function generateEditFields(doc) {
     fields += `
       <div class="form-group">
         <label for="edit_${key}">${formatFieldName(key)}:</label>
-        ${getInputField(key, value, isBobine)}
+        ${canEditMovementField(doc, key) ? getInputField(key, value, isBobine) : `<span class="form-control" style="display:block;white-space:pre-wrap">${String(value ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}</span>`}
       </div>
     `;
   }
@@ -1333,7 +1333,7 @@ async function saveEditedDoc(docId) {
     
     inputs.forEach(input => {
       const key = input.id.replace('edit_', '');
-      if (['a_commander', 'axe1', 'type', 'type_mouvement', '_id', '_rev'].includes(key)) return;
+      if (!input.id.startsWith('edit_') || !canEditMovementField(doc, key)) return;
       if (input.type === 'datetime-local') {
         doc[key] = input.value ? new Date(input.value).toISOString() : '';
       } else {
@@ -1341,18 +1341,6 @@ async function saveEditedDoc(docId) {
       }
     });
 
-    if (Number.isFinite(doc.stock_actuel) && doc.stock_actuel >= 0) {
-      doc.stock_apres = doc.stock_actuel;
-    }
-
-    const stockStatus = getStockStatus(
-      parseNonNegativeNumber(doc.stock_actuel, 0),
-      parseNonNegativeNumber(doc.stock_min, 0),
-      parseNonNegativeNumber(doc.stock_max, 0),
-      parseNonNegativeNumber(doc.quantité_consommee ?? doc.quantite_consommee, 0)
-    );
-    doc.a_commander = stockStatus.shouldOrder ? 'Oui' : 'Non';
-    
     // Sauvegarder les photos modifiées
     if (editModalPhotos.length > 0) {
       doc.photos = editModalPhotos.map(photo => photo.dataUrl || photo);
@@ -1362,21 +1350,14 @@ async function saveEditedDoc(docId) {
     
     await localDB.put(doc);
 
-    if (isTrackedMagasin(doc.magasin)) {
-      await upsertStockState(
-        doc.code_produit || doc.codeproduit,
-        parseNonNegativeNumber(doc.stock_actuel, 0),
-        parseNonNegativeNumber(doc.stock_min, 0),
-        parseNonNegativeNumber(doc.stock_max, 0)
-      );
-    }
-
     alert('Modifications enregistrées avec succès');
 
-    loadData();
+    await loadData();
+    return true;
   } catch (error) {
     console.error("Erreur lors de la mise à jour:", error);
     alert("Erreur lors de la mise à jour");
+    return false;
   }
 }
 
