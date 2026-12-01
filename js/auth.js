@@ -1,5 +1,17 @@
 const StockerAuth = (() => {
   const COUCHDB_BASE_URL = "https://couchdb.monproprecloud.fr";
+  const isTest = !(location.hostname === "fourcheerv.github.io" && location.pathname.startsWith("/stocker/") && !location.pathname.startsWith("/stocker/test/"));
+  const sessionStore = {
+    getItem: key => sessionStorage.getItem((isTest ? "stocker-test:" : "") + key),
+    setItem: (key, value) => sessionStorage.setItem((isTest ? "stocker-test:" : "") + key, value),
+    removeItem: key => sessionStorage.removeItem((isTest ? "stocker-test:" : "") + key)
+  };
+  if (isTest) document.addEventListener("DOMContentLoaded", () => {
+    const banner = document.createElement("div");
+    banner.textContent = "TEST — données locales uniquement — mot de passe de démonstration : test";
+    banner.style.cssText = "position:sticky;top:0;z-index:10000;background:#a65a00;color:white;padding:10px;text-align:center;font-weight:bold";
+    document.body.prepend(banner);
+  });
   const AUTH_CACHE_KEY = "stocker-auth-cache-v1";
   const SESSION_KEYS = [
     "currentAccount",
@@ -58,24 +70,24 @@ const StockerAuth = (() => {
   }
 
   function persistClientSession(accountId, serviceName, authMode = "online") {
-    sessionStorage.setItem("currentAccount", accountId);
-    sessionStorage.setItem("currentServiceName", serviceName);
-    sessionStorage.setItem("authenticated", "true");
-    sessionStorage.setItem("authMode", authMode);
-    sessionStorage.setItem("lastAuthAt", new Date().toISOString());
+    sessionStore.setItem("currentAccount", accountId);
+    sessionStore.setItem("currentServiceName", serviceName);
+    sessionStore.setItem("authenticated", "true");
+    sessionStore.setItem("authMode", authMode);
+    sessionStore.setItem("lastAuthAt", new Date().toISOString());
   }
 
   function clearClientSession() {
     SESSION_KEYS.forEach((key) => sessionStorage.removeItem(key));
-    sessionStorage.removeItem("postLoginMessage");
+    sessionStore.removeItem("postLoginMessage");
   }
 
   function getCurrentSession() {
     return {
-      accountId: sessionStorage.getItem("currentAccount"),
-      serviceName: sessionStorage.getItem("currentServiceName"),
-      isAuthenticated: sessionStorage.getItem("authenticated") === "true",
-      authMode: sessionStorage.getItem("authMode") || "online"
+      accountId: sessionStore.getItem("currentAccount"),
+      serviceName: sessionStore.getItem("currentServiceName"),
+      isAuthenticated: sessionStore.getItem("authenticated") === "true",
+      authMode: sessionStore.getItem("authMode") || "online"
     };
   }
 
@@ -152,6 +164,7 @@ const StockerAuth = (() => {
   }
 
   async function tryRestoreRemoteSession(accountId = null) {
+    if (isTest) return false;
     const session = getCurrentSession();
     const targetAccountId = accountId || session.accountId;
     if (!targetAccountId) return false;
@@ -181,6 +194,11 @@ const StockerAuth = (() => {
   }
 
   async function login(account, password) {
+    if (isTest) {
+      if (password !== "test") return {success:false,error:"Utilisez le mot de passe de démonstration : test"};
+      persistClientSession(account.id, account.name, "test");
+      return {success:true,mode:"test"};
+    }
     const remoteLogin = await loginRemote(account.id, password);
 
     if (remoteLogin.success) {
@@ -220,6 +238,7 @@ const StockerAuth = (() => {
       return false;
     }
 
+    if (isTest) return session.authMode === 'test';
     const validation = await validateRemoteSession(session.accountId);
     if (validation.success) {
       persistClientSession(session.accountId, session.serviceName || session.accountId, "online");
@@ -243,6 +262,7 @@ const StockerAuth = (() => {
 
   async function logout(options = {}) {
     const { redirectTo = "login.html" } = options;
+    if (isTest) { clearClientSession(); window.location.href = redirectTo; return; }
 
     try {
       await fetch(`${COUCHDB_BASE_URL}/_session`, {
@@ -259,6 +279,9 @@ const StockerAuth = (() => {
 
   return {
     COUCHDB_BASE_URL,
+    isTest,
+    sessionStore,
+    localDbName: isTest ? 'stocks_test' : 'stocks',
     clearClientSession,
     ensureAuthenticatedSession,
     getCachedCredentials,
