@@ -1,7 +1,7 @@
 // Vérifier si le compte dans l'URL correspond au compte connecté
 const urlParams = new URLSearchParams(window.location.search);
 const urlAccount = urlParams.get('account');
-const currentAccount = sessionStorage.getItem('currentAccount');
+const currentAccount = window.StockerAuth.sessionStore.getItem('currentAccount');
 const COUCHDB_BASE_URL = window.StockerAuth.COUCHDB_BASE_URL;
 const COUCHDB_DB_URL = `${COUCHDB_BASE_URL}/stocks`;
 
@@ -10,7 +10,7 @@ if (urlAccount && urlAccount !== currentAccount) {
 }
 
 // Configuration PouchDB
-const localDB = new PouchDB("stocks");
+const localDB = new PouchDB(window.StockerAuth.localDbName);
 let remoteDB = null;
 const STOCK_STATE_PREFIX = "stock_state::";
 let syncHandler = null;
@@ -58,6 +58,7 @@ function clearClientSession() {
 }
 
 function setupRemoteDB() {
+  if (window.StockerAuth.isTest) throw new Error('CouchDB désactivé en test');
   if (remoteDB) return remoteDB;
 
   remoteDB = new PouchDB(COUCHDB_DB_URL, {
@@ -76,7 +77,7 @@ function setupRemoteDB() {
 }
 
 async function handleSyncAuthError() {
-  const restored = await window.StockerAuth.tryRestoreRemoteSession(sessionStorage.getItem("currentAccount"));
+  const restored = await window.StockerAuth.tryRestoreRemoteSession(window.StockerAuth.sessionStore.getItem("currentAccount"));
   if (!restored && navigator.onLine !== false) {
     alert("Session CouchDB expirée. Veuillez vous reconnecter.");
     await logout();
@@ -85,10 +86,11 @@ async function handleSyncAuthError() {
 }
 
 async function startSync() {
+  if (window.StockerAuth.isTest) return;
   if (syncHandler) return;
 
   updateSyncStatus("is-syncing", "Synchronisation initiale avec CouchDB en cours...");
-  await window.StockerAuth.tryRestoreRemoteSession(sessionStorage.getItem("currentAccount"));
+  await window.StockerAuth.tryRestoreRemoteSession(window.StockerAuth.sessionStore.getItem("currentAccount"));
 
   try {
     await localDB.sync(setupRemoteDB());
@@ -279,7 +281,7 @@ function setStockColumnVisibility(visible) {
 }
 
 function isBobinesAccount() {
-  return sessionStorage.getItem('currentAccount') === 'BOB329';
+  return window.StockerAuth.sessionStore.getItem('currentAccount') === 'BOB329';
 }
 
 function setBobinesTableColumnsVisibility(hidden) {
@@ -358,17 +360,17 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   window.addEventListener("online", async () => {
     updateSyncStatus("is-pending", "Connexion retablie. Reconnexion a CouchDB et reprise de la synchronisation...");
-    await window.StockerAuth.tryRestoreRemoteSession(sessionStorage.getItem("currentAccount"));
+    await window.StockerAuth.tryRestoreRemoteSession(window.StockerAuth.sessionStore.getItem("currentAccount"));
   });
 
   window.addEventListener("offline", () => {
     updateSyncStatus("is-warning", "Mode local actif. Vous consultez les donnees locales de cet appareil. La synchronisation avec CouchDB reprendra automatiquement plus tard.");
   });
 
-  setupRemoteDB();
-  await startSync();
+  if (!window.StockerAuth.isTest) { setupRemoteDB(); await startSync(); }
+  else updateSyncStatus('is-ok', 'Données locales uniquement', 'TEST — aucune synchronisation');
 
-  const currentAccount = sessionStorage.getItem('currentAccount');
+  const currentAccount = window.StockerAuth.sessionStore.getItem('currentAccount');
   const statsContainer = document.getElementById('statsContainer');
   const topProductsSection = document.getElementById('topProductsSection');
 
@@ -407,7 +409,7 @@ function initAdmin() {
   checkAuth();
   setupEventListeners();
 
-  const currentAccount = sessionStorage.getItem('currentAccount');
+  const currentAccount = window.StockerAuth.sessionStore.getItem('currentAccount');
   const urlParams = new URLSearchParams(window.location.search);
   const fromIndex = urlParams.get('fromIndex');
 
@@ -423,7 +425,7 @@ function initAdmin() {
 }
 
 function checkAuth() {
-  const currentAccount = sessionStorage.getItem('currentAccount');
+  const currentAccount = window.StockerAuth.sessionStore.getItem('currentAccount');
   if (!currentAccount) {
     window.location.href = 'login.html';
     return;
@@ -471,7 +473,7 @@ function applyAccountFilter(account) {
   }
   
   // Mettre à jour le label de l'utilisateur connecté en haut à droite
-  const currentServiceName = sessionStorage.getItem('currentServiceName');
+  const currentServiceName = window.StockerAuth.sessionStore.getItem('currentServiceName');
   document.getElementById('currentUserLabel').textContent = currentServiceName || getAxe1Label(account);
 }
 
@@ -510,7 +512,7 @@ function setupEventListeners() {
   logoutBtn.parentNode.insertBefore(backBtn, logoutBtn);
 
   backBtn.addEventListener('click', () => {
-    const currentAccount = sessionStorage.getItem('currentAccount');
+    const currentAccount = window.StockerAuth.sessionStore.getItem('currentAccount');
     if (currentAccount) {
       if (currentAccount === "BOB329") {
         window.location.href = "bobines.html";
@@ -527,7 +529,7 @@ function setupEventListeners() {
 
   
   backBtn.addEventListener('click', () => {
-    const currentAccount = sessionStorage.getItem('currentAccount');
+    const currentAccount = window.StockerAuth.sessionStore.getItem('currentAccount');
      if (currentAccount) {
         // Si c'est le compte Bobines, rediriger vers bobines.html
         if (currentAccount === "BOB329") {
@@ -648,7 +650,7 @@ function handleTableClick(e) {
 
 function resetFilters() {
   document.getElementById('searchInput').value = '';
-  const account = sessionStorage.getItem('currentAccount');
+  const account = window.StockerAuth.sessionStore.getItem('currentAccount');
   const accountFilter = document.getElementById('filterSelect');
   accountFilter.value = account === 'Admin' && !accountFilter.disabled ? '' : (account || '');
   document.getElementById('dateFilter').value = formatToDateTimeLocal(new Date()).slice(0, 10);
@@ -672,7 +674,7 @@ async function loadData() {
         .map((doc) => [normalizeProductCode(doc.code_produit || doc._id.replace(STOCK_STATE_PREFIX, "")), doc])
     );
 
-    const account = sessionStorage.getItem('currentAccount');
+    const account = window.StockerAuth.sessionStore.getItem('currentAccount');
     stockCalculationDocs = docs.filter(doc => {
       if (doc.type === 'stock_state') return false;
       if (account === 'Admin') return true;
@@ -693,7 +695,7 @@ async function loadData() {
 }
 
 function canViewAccountDocument(doc) {
-  const account = sessionStorage.getItem('currentAccount');
+  const account = window.StockerAuth.sessionStore.getItem('currentAccount');
   if (account === 'Admin') return true;
   if (!account) return false;
   if (doc.axe1 === 'BOB329' || doc.type === 'bobine') return account === 'BOB329';
@@ -1016,7 +1018,7 @@ function renderTopProducts(topProducts) {
 }
 
 function updateStats() {
-  const currentAccount = sessionStorage.getItem('currentAccount');
+  const currentAccount = window.StockerAuth.sessionStore.getItem('currentAccount');
   const isAdmin = currentAccount === 'Admin';
   
   // Filtrer les données par service (sauf pour l'admin)
@@ -1576,6 +1578,7 @@ function toBase64(str) {
 }
 
 async function exportAndSendEmail() {
+  if (window.StockerAuth.isTest) { alert('Envoi de mail désactivé en test'); return; }
   try {
     checkAuth();
     
@@ -1607,6 +1610,7 @@ async function exportAndSendEmail() {
 }
 
 async function sendFilteredOrderEmail() {
+  if (window.StockerAuth.isTest) { alert('Envoi de mail désactivé en test'); return; }
   try {
     checkAuth();
 
@@ -1828,6 +1832,7 @@ document.getElementById('exportXlsxBobinesBtn').addEventListener('click', export
 
 // Fonction export Excel & envoi mail google pour bobines uniquement
 async function exportAndSendXlsxBobines() {
+  if (window.StockerAuth.isTest) { alert('Envoi de mail désactivé en test'); return; }
   try {
     checkAuth();
 
