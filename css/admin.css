@@ -1240,3 +1240,21 @@ footer {
 .clear-date-filter[hidden] { display: none; }
 .clear-date-filter:hover { color: #e53935; }
 .clear-date-filter:focus-visible { outline: 2px solid #0066cc; }
+
+/* Tableau de stock : indépendant du tableau historique */
+main:has(#stockOverview:not([hidden])) { max-width: 1800px; }
+#stockOverview .table-responsive { width:100%; overflow-x:auto; }
+#stockOverview table { display:table !important; table-layout:fixed !important; width:100% !important; min-width:1400px !important; }
+#stockOverview thead { display:table-header-group !important; }
+#stockOverview tbody { display:table-row-group !important; }
+#stockOverview tr { display:table-row !important; }
+#stockOverview th, #stockOverview td { display:table-cell !important; width:auto; max-width:none; white-space:normal; overflow-wrap:normal; vertical-align:top; }
+#stockOverview th:nth-child(1) { width:95px; }
+#stockOverview th:nth-child(2) { width:260px; }
+#stockOverview th:nth-child(3), #stockOverview th:nth-child(4) { width:90px; }
+#stockOverview th:nth-child(5), #stockOverview th:nth-child(6), #stockOverview th:nth-child(7) { width:80px; }
+#stockOverview th:nth-child(8), #stockOverview th:nth-child(9), #stockOverview th:nth-child(10) { width:115px; }
+#stockOverview th:nth-child(11) { width:260px; }
+#stockOverview td:nth-child(2), #stockOverview td:nth-child(11) { text-align:left; overflow-wrap:anywhere; }
+#stockOverview td:nth-child(11) button { white-space:normal; width:auto; max-width:100%; }
+#stockOverview th:nth-child(12) { width:220px; }
