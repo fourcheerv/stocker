@@ -500,6 +500,7 @@ function getAxe1Label(axe1) {
 }
 
 function setupEventListeners() {
+  setupStockOverview();
   // Ajout du bouton Retour
   if (!document.getElementById('backBtn')) {
   const backBtn = document.createElement('button');
@@ -800,6 +801,7 @@ function filterData() {
 
   updateStats();
   renderTable();
+  renderStockOverview();
 }
 
 function renderTable() {
@@ -1997,3 +1999,58 @@ function chunkSplit(str, length) {
 js/admin.js
 
 
+
+
+function renderStockOverview() {
+  const panel = document.getElementById('stockOverview');
+  if (!panel || panel.hidden) return;
+  const search = document.getElementById('stockSearch').value.trim().toLowerCase();
+  const magasin = document.getElementById('stockMagasin').value;
+  const status = document.getElementById('stockStatus').value;
+  const visible = allDocs.filter(doc => canViewAccountDocument(doc) && isTrackedMagasin(doc.magasin) && doc.type !== 'bobine' && doc.axe1 !== 'BOB329');
+  const rows = buildLatestStockByProduct(visible).map(item => {
+    const doc = item.latestDoc;
+    const state = item.stockActuel === 0 ? 'rupture' : item.stockActuel <= item.stockMin ? 'bas' : item.stockMax > 0 && item.stockActuel >= item.stockMax ? 'max' : 'ok';
+    return {...item, doc, state};
+  }).filter(item => (!magasin || String(item.doc.magasin).trim().toUpperCase() === magasin) &&
+    (!search || [item.code, item.doc.designation].some(v => String(v || '').toLowerCase().includes(search))));
+  document.getElementById('stockSummary').textContent = rows.length + ' références · ' + rows.filter(x => x.state === 'rupture').length + ' ruptures · ' + rows.filter(x => x.state === 'bas').length + ' stocks bas';
+  const tbody = document.getElementById('stockOverviewRows');
+  tbody.replaceChildren();
+  const labels = {rupture:'Rupture', bas:'À commander', max:'Max atteint', ok:'Correct'};
+  const priority = {rupture:0,bas:1,ok:2,max:3};
+  const shown = rows.filter(x => !status || x.state === status).sort((a,b) => priority[a.state]-priority[b.state] || a.code.localeCompare(b.code));
+  for (const item of shown) {
+    const tr = document.createElement('tr');
+    const coverage = getCoverageDaysForProduct(item.code,item.stockActuel,stockCalculationDocs.filter(isConsumptionExport));
+    for (const value of [item.doc.code_produit || item.code,item.doc.designation || '',item.doc.magasin,item.doc.unites || '',item.stockActuel,item.stockMin,item.stockMax,formatCoverageDays(coverage),labels[item.state]]) {
+      const td = document.createElement('td');
+      td.textContent = String(value ?? '');
+      tr.appendChild(td);
+    }
+    tr.lastChild.style.fontWeight = 'bold';
+    tr.lastChild.style.color = item.state === 'rupture' ? '#b91c1c' : item.state === 'bas' ? '#a65a00' : '#166534';
+    tbody.appendChild(tr);
+  }
+  if (!shown.length) {
+    const tr = tbody.insertRow();
+    const td = tr.insertCell();
+    td.colSpan = 9;
+    td.textContent = 'Aucune référence suivie correspondant aux filtres.';
+  }
+}
+
+function setupStockOverview() {
+  const button = document.getElementById('stockOverviewBtn');
+  if (!button) return;
+  if (isBobinesAccount()) { button.hidden = true; button.style.display = 'none'; return; }
+  const panel = document.getElementById('stockOverview');
+  button.addEventListener('click', () => {
+    panel.hidden = !panel.hidden;
+    button.setAttribute('aria-expanded', String(!panel.hidden));
+    if (!panel.hidden) { renderStockOverview(); panel.scrollIntoView({block:'start'}); }
+  });
+  for (const id of ['stockSearch','stockMagasin','stockStatus']) {
+    document.getElementById(id).addEventListener(id === 'stockSearch' ? 'input' : 'change', renderStockOverview);
+  }
+}
