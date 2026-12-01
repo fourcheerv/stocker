@@ -62,6 +62,15 @@
     </div>
 
     <form id="stockForm">
+      <div class="field-group" id="movementGroup" hidden>
+        <label for="type_mouvement">Type de mouvement</label>
+        <select id="type_mouvement" name="type_mouvement"><option value="sortie">Sortie</option><option value="entree">Entrée</option></select>
+      </div>
+      <div class="field-group" id="receiptFields" hidden style="display:none">
+        <label for="fournisseur">Fournisseur</label><input id="fournisseur" name="fournisseur">
+        <label for="numero_commande">N° commande</label><input id="numero_commande" name="numero_commande">
+        <label for="numero_bl">N° bon de livraison</label><input id="numero_bl" name="numero_bl">
+      </div>
       <section id="submitStatus" class="submit-status hidden is-pending" role="status" aria-live="polite">
         <div class="sync-status-indicator" aria-hidden="true"></div>
         <div class="sync-status-copy">
@@ -140,7 +149,7 @@
       <!-- Dates et remarques -->
       <div class="field-group">
         <div>
-          <label for="date_sortie">📅 Date de sortie</label>
+          <label for="date_sortie">📅 Date de mouvement</label>
           <input type="datetime-local" id="date_sortie" name="date_sortie" required>
         </div>
         
