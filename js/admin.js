@@ -2005,11 +2005,13 @@ function renderStockOverview() {
     tbody.appendChild(tr);
     const orderCell = document.createElement('td');
     tr.appendChild(orderCell);
+    const trackingCell=tr.insertCell();
     try {
     const proposal = reorderProposal(item);
-    orderCell.textContent = proposal.invalid ? 'Seuils à vérifier' : proposal.qty === null ? 'Maximum à renseigner' : proposal.qty > 0 ? String(proposal.qty) + ' ' + (item.doc.unites || '') : '—';
+    orderCell.textContent = proposal.invalid ? 'Seuils à vérifier' : proposal.qty === null ? 'Maximum à renseigner' : String(proposal.qty) + ' ' + (item.doc.unites || '');
     if (proposal.needed) orderCell.style.fontWeight = 'bold';
-    renderPurchaseTracking(orderCell,item);
+    if (proposal.qty===0 && pendingOrderQuantity(getStockStateForCode(item.code))>0 && ['bas','rupture'].includes(item.state)) tr.cells[8].textContent='Réapprovisionnement en cours';
+    renderPurchaseTracking(trackingCell,item);
     } catch (error) { console.error('Affichage réapprovisionnement', error); orderCell.textContent = 'Suivi indisponible'; }
     if (inventoryMode) {
       const td = tr.insertCell();
@@ -2055,7 +2057,7 @@ function renderStockOverview() {
   if (!shown.length) {
     const tr = tbody.insertRow();
     const td = tr.insertCell();
-    td.colSpan = inventoryMode ? 11 : 10;
+    td.colSpan = inventoryMode ? 12 : 11;
     td.textContent = 'Aucune référence suivie correspondant aux filtres.';
   }
 }
@@ -2067,6 +2069,10 @@ function setupStockOverview() {
   const panel = document.getElementById('stockOverview');
   const header = panel.querySelector('thead tr');
   const orderHeader = document.createElement('th'); orderHeader.textContent = 'Qté proposée'; header.append(orderHeader);
+  const trackingHeader=document.createElement('th');trackingHeader.textContent='Suivi des commandes';header.append(trackingHeader);
+  panel.querySelector('table').style.minWidth='1150px';
+  header.children[1].style.minWidth='240px';
+  trackingHeader.style.minWidth='220px';
   const controls = document.createElement('div');
   controls.style.cssText='display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:12px 0';
   const label = document.createElement('label');
@@ -2077,7 +2083,7 @@ function setupStockOverview() {
   exportButton.addEventListener('click', exportReorderProposals);
   controls.append(label, exportButton); panel.prepend(controls);
   if (canInventory()) {
-    const toggle = document.createElement('button'); toggle.type = 'button'; toggle.textContent = 'Démarrer un inventaire';
+    const toggle = document.createElement('button'); toggle.type = 'button'; toggle.textContent = 'Démarrer un inventaire'; stylePurchaseButton(toggle);
     panel.prepend(toggle);
     toggle.addEventListener('click', () => {
       if (inventoryMode && inventoryDrafts.size && !confirm('Abandonner les comptages non validés ?')) return;
@@ -2190,11 +2196,12 @@ function renderPurchaseTracking(cell,item){
   for(const [id,o] of Object.entries(state?.demandes_achat||{})){
     const line=document.createElement('div');
     const remaining=Math.max(0,o.quantite-(o.recu||0));
-    line.textContent=(o.statut==='annulee'?'Annulée':remaining===0?'Réceptionnée':o.statut==='commandee'?'En attente de livraison':'Demande envoyée')+' · '+(o.recu||0)+'/'+o.quantite;
+    line.style.cssText='padding:8px;margin:4px 0;border:1px solid #d5e0e7;border-radius:6px;text-align:left';
+    line.textContent=(o.statut==='annulee'?'Annulée':remaining===0?'Réceptionnée':o.statut==='commandee'?'En attente de livraison':'Demande envoyée')+' · '+(o.recu||0)+'/'+o.quantite+' reçues · reste '+remaining;
     if(canInventory()&&remaining>0&&o.statut!=='annulee'){
       for(const [label,action] of [['Confirmer commande','commandee'],['Affecter une entrée','reception'],['Annuler demande','annulee']]){
         if(action==='commandee'&&o.statut==='commandee')continue;
-        const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=()=>updatePurchaseTracking(item,id,action);line.append(b);
+        const b=document.createElement('button');b.type='button';b.textContent=label;stylePurchaseButton(b,action==='annulee');b.onclick=()=>updatePurchaseTracking(item,id,action);line.append(b);
       }
     }
     cell.append(line);
@@ -2211,13 +2218,35 @@ async function updatePurchaseTracking(item,id,action){
       const used=new Set(Object.values(state.demandes_achat).flatMap(x=>x.entrees||[]));
       const available=candidates.filter(d=>!used.has(d._id));
       if(!available.length)throw Error('Enregistrez d’abord une entrée de ce produit dans le formulaire principal.');
-      const choice=prompt('Choisissez une entrée déjà enregistrée (numéro) :\n'+available.map((d,i)=>(i+1)+' : '+d.quantite_receptionnee+' unités — BL '+(d.numero_bl||'—')).join('\n'));
-      if(choice===null)return;
-      const entry=available[Number(choice)-1];if(!entry)throw Error('Choix invalide');
+      const entry=await choosePurchaseReceipt(available,Number(o.quantite)-Number(o.recu||0));
+      if(!entry)return;
       const qty=Number(entry.quantite_receptionnee);
       if(!Number.isFinite(qty)||qty<=0||qty>o.quantite-o.recu)throw Error('Quantité supérieure au reste attendu ou invalide');
       next.recu=(o.recu||0)+qty;next.entrees=[...(o.entrees||[]),entry._id];next.statut=next.recu===next.quantite?'receptionnee':'commandee';
     }else{if(!confirm(action==='annulee'?'Annuler le reste de la demande ?':'Confirmer la commande fournisseur ?'))return;next.statut=action;}
     await localDB.put({...state,demandes_achat:{...state.demandes_achat,[id]:next}});await loadData();renderStockOverview();
   }catch(e){alert(e.message);}
+}
+
+function stylePurchaseButton(button,secondary=false){
+  button.style.cssText='padding:7px 10px;margin:4px;border:1px solid #075985;border-radius:5px;background:'+(secondary?'white':'#075985')+';color:'+(secondary?'#075985':'white')+';cursor:pointer;font-size:12px';
+}
+function choosePurchaseReceipt(entries,remaining){
+  return new Promise(resolve=>{
+    const dialog=document.createElement('dialog');
+    dialog.style.cssText='width:min(720px,90vw);max-height:85vh;overflow:auto;border:1px solid #cbd5e1;border-radius:12px;padding:24px';
+    const title=document.createElement('h2');title.textContent='Sélectionner une réception';dialog.append(title);
+    const info=document.createElement('p');info.textContent='Reste à recevoir : '+remaining+' unités. Le stock a déjà été mis à jour lors de la saisie de l’entrée.';dialog.append(info);
+    let selected=null;
+    const validate=document.createElement('button');validate.type='button';validate.textContent='Affecter la réception';stylePurchaseButton(validate);validate.disabled=true;
+    for(const entry of entries){
+      const label=document.createElement('label');label.style.cssText='display:flex;align-items:center;gap:12px;padding:12px;border:1px solid #cbd5e1;border-radius:6px;margin:8px 0';
+      const radio=document.createElement('input');radio.type='radio';radio.name='purchaseReceipt';radio.disabled=!(Number(entry.quantite_receptionnee)>0&&Number(entry.quantite_receptionnee)<=remaining);
+      const detail=document.createElement('span');detail.textContent=getDocDate(entry).toLocaleString('fr-FR')+' — '+entry.quantite_receptionnee+' unités — BL : '+(entry.numero_bl||'Non renseigné')+' — Fournisseur : '+(entry.fournisseur||'Non renseigné')+(radio.disabled?' (quantité incompatible)':'');
+      radio.onchange=()=>{selected=entry;validate.disabled=false;};label.append(radio,detail);dialog.append(label);
+    }
+    const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Fermer';stylePurchaseButton(cancel,true);cancel.onclick=()=>dialog.close();
+    validate.onclick=()=>{dialog.returnValue='selected';dialog.close();};
+    dialog.append(cancel,validate);dialog.addEventListener('close',()=>{resolve(dialog.returnValue==='selected'?selected:null);dialog.remove();},{once:true});document.body.append(dialog);dialog.showModal();
+  });
 }
