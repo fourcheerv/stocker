@@ -17,6 +17,7 @@ let syncHandler = null;
 
 // Variables globales
 let allDocs = [];
+let stockCalculationDocs = [];
 let filteredDocs = [];
 let currentPage = 1;
 const itemsPerPage = 30;
@@ -398,7 +399,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     setBobinesTableColumnsVisibility(false);
     setBobinesFilterVisibility(false);
   }
-  document.getElementById('dateFilter').value = (new Date()).toISOString().split('T')[0];
+  document.getElementById('dateFilter').value = formatToDateTimeLocal(new Date()).slice(0, 10);
   initAdmin();
 });
 
@@ -650,7 +651,7 @@ function resetFilters() {
   const account = sessionStorage.getItem('currentAccount');
   const accountFilter = document.getElementById('filterSelect');
   accountFilter.value = account === 'Admin' && !accountFilter.disabled ? '' : (account || '');
-  document.getElementById('dateFilter').value = new Date().toISOString().split('T')[0];
+  document.getElementById('dateFilter').value = formatToDateTimeLocal(new Date()).slice(0, 10);
   document.getElementById('clearDateFilter').hidden = false;
   document.getElementById('commandeFilter').value = '';
   document.getElementById('magasinFilter').value = '';
@@ -670,6 +671,15 @@ async function loadData() {
         .filter(doc => doc.type === 'stock_state')
         .map((doc) => [normalizeProductCode(doc.code_produit || doc._id.replace(STOCK_STATE_PREFIX, "")), doc])
     );
+
+    const account = sessionStorage.getItem('currentAccount');
+    stockCalculationDocs = docs.filter(doc => {
+      if (doc.type === 'stock_state') return false;
+      if (account === 'Admin') return true;
+      if (!account) return false;
+      const isBobine = doc.axe1 === 'BOB329' || doc.type === 'bobine';
+      return account === 'BOB329' ? isBobine : !isBobine;
+    });
 
     allDocs = docs
       .filter(doc => doc.type !== 'stock_state' && canViewAccountDocument(doc))
@@ -714,7 +724,7 @@ function filterData() {
     // Filtre par date (uniquement si une date est spécifiée)
     if (dateFilterValue) {
       const docDate = doc.date_sortie ? new Date(doc.date_sortie) : new Date(doc._id);
-      const filterDate = new Date(dateFilterValue);
+      const filterDate = new Date(dateFilterValue + 'T00:00:00');
       
       if (!(docDate.getFullYear() === filterDate.getFullYear() &&
           docDate.getMonth() === filterDate.getMonth() && 
@@ -788,12 +798,12 @@ function renderTable() {
   setStockColumnVisibility(true);
   setBobinesTableColumnsVisibility(isBobinesAccount());
 
-  totalPages = Math.ceil(filteredDocs.length / itemsPerPage);
-  currentPage = Math.min(currentPage, totalPages);
+  totalPages = Math.max(1, Math.ceil(filteredDocs.length / itemsPerPage));
+  currentPage = Math.max(1, Math.min(currentPage, totalPages));
   
   const startIndex = (currentPage - 1) * itemsPerPage;
   const paginatedDocs = filteredDocs.slice(startIndex, startIndex + itemsPerPage);
-  const coverageByCode = buildCoverageDaysByCode(allDocs);
+  const coverageByCode = buildCoverageDaysByCode(stockCalculationDocs);
 
   paginatedDocs.forEach(doc => {
     const row = document.createElement('tr');
@@ -854,7 +864,7 @@ function getQuantityValue(doc) {
   return getNumericValue(doc.quantité_consommee, doc.quantite_consommee) || 0;
 }
 
-function getCoverageDaysForProduct(code, stockActuel, docs = allDocs, periodDays = 30) {
+function getCoverageDaysForProduct(code, stockActuel, docs = stockCalculationDocs, periodDays = 30) {
   const normalizedCode = normalizeProductCode(code);
   if (!normalizedCode) return null;
 
@@ -887,7 +897,7 @@ function formatCoverageDays(coverageDays) {
   return `${coverageDays.toFixed(1)} j`;
 }
 
-function buildCoverageDaysByCode(docs = allDocs, periodDays = 30) {
+function buildCoverageDaysByCode(docs = stockCalculationDocs, periodDays = 30) {
   const latestStocks = buildLatestStockByProduct(docs);
   const coverageByCode = new Map();
 
@@ -1080,7 +1090,7 @@ function updateStats() {
   renderTopProducts(topProducts);
 
   const coverages = latestStocks.map((item) => {
-    return getCoverageDaysForProduct(item.code || '', item.stockActuel, last30DaysDocs);
+    return getCoverageDaysForProduct(item.code || '', item.stockActuel, stockCalculationDocs);
   }).filter((value) => value !== null && Number.isFinite(value));
 
   const avgCoverage = coverages.length
@@ -1254,7 +1264,7 @@ function setupEditModal(doc) {
 
 function generateEditFields(doc) {
   let fields = '';
-  const excludedFields = ['_id', '_rev', 'axe1', 'photos'];
+  const excludedFields = ['_id', '_rev', 'axe1', 'type', 'photos'];
   // Vérifier si c'est une bobine
   const isBobine = doc.axe1 === 'BOB329' || doc.type === 'bobine';
   
@@ -1302,12 +1312,15 @@ function getInputField(key, value, isBobine = false) {
 async function saveEditedDoc(docId) {
   try {
     const doc = await localDB.get(docId);
+    if (!canViewAccountDocument(doc) || doc.type === 'stock_state') {
+      throw new Error('Modification interdite pour ce compte');
+    }
     const form = document.getElementById('editForm');
     const inputs = form.querySelectorAll('input, select, textarea');
     
     inputs.forEach(input => {
       const key = input.id.replace('edit_', '');
-      if (key === 'a_commander') return;
+      if (['a_commander', 'axe1', 'type', '_id', '_rev'].includes(key)) return;
       if (input.type === 'datetime-local') {
         doc[key] = input.value ? new Date(input.value).toISOString() : '';
       } else {
