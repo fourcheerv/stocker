@@ -2008,11 +2008,15 @@ function renderStockOverview() {
     }
     tr.lastChild.style.fontWeight = 'bold';
     tr.lastChild.style.color = item.state === 'rupture' ? '#b91c1c' : item.state === 'bas' ? '#a65a00' : '#166534';
-    const orderCell = tr.insertCell();
+    tbody.appendChild(tr);
+    const orderCell = document.createElement('td');
+    tr.appendChild(orderCell);
+    try {
     const proposal = reorderProposal(item);
     orderCell.textContent = proposal.invalid ? 'Seuils à vérifier' : proposal.qty === null ? 'Maximum à renseigner' : proposal.qty > 0 ? String(proposal.qty) + ' ' + (item.doc.unites || '') : '—';
     if (proposal.needed) orderCell.style.fontWeight = 'bold';
     renderPurchaseTracking(orderCell,item);
+    } catch (error) { console.error('Affichage réapprovisionnement', error); orderCell.textContent = 'Suivi indisponible'; }
     if (inventoryMode) {
       const td = tr.insertCell();
       const state = getStockStateForCode(item.code);
@@ -2053,7 +2057,6 @@ function renderStockOverview() {
         td.append(details);
       }
     }
-    tbody.appendChild(tr);
   }
   if (!shown.length) {
     const tr = tbody.insertRow();
@@ -2071,11 +2074,12 @@ function setupStockOverview() {
   const header = panel.querySelector('thead tr');
   const orderHeader = document.createElement('th'); orderHeader.textContent = 'Qté proposée'; header.append(orderHeader);
   const controls = document.createElement('div');
+  controls.style.cssText='display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:12px 0';
   const label = document.createElement('label');
   const check = document.createElement('input'); check.type = 'checkbox';
   label.append(check, ' Réapprovisionnements uniquement');
   check.addEventListener('change', () => { reorderOnly = check.checked; renderStockOverview(); });
-  const exportButton = document.createElement('button'); exportButton.type = 'button'; exportButton.textContent = 'Exporter les propositions CSV';
+  const exportButton = document.createElement('button'); exportButton.type = 'button'; exportButton.style.cssText='padding:8px 12px;border:1px solid #075985;border-radius:6px;background:#075985;color:white;cursor:pointer'; exportButton.textContent = 'Exporter les propositions CSV';
   exportButton.addEventListener('click', exportReorderProposals);
   controls.append(label, exportButton); panel.prepend(controls);
   if (canInventory()) {
@@ -2185,7 +2189,7 @@ async function exportReorderProposals() {
 }
 
 function pendingOrderQuantity(state){
-  return Object.values(state?.demandes_achat||{}).reduce((sum,o)=>sum+(o.statut==='annulee'?0:Math.max(0,Number(o.quantite)-Number(o.recu||0))),0);
+  return Object.values(state?.demandes_achat||{}).reduce((sum,o)=>{if(!o||o.statut==='annulee')return sum;const remaining=Number(o.quantite)-Number(o.recu||0);return sum+(Number.isFinite(remaining)?Math.max(0,remaining):0);},0);
 }
 function renderPurchaseTracking(cell,item){
   const state=getStockStateForCode(item.code);
