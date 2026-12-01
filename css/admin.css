@@ -1258,3 +1258,41 @@ main:has(#stockOverview:not([hidden])) { max-width: 1800px; }
 #stockOverview td:nth-child(2), #stockOverview td:nth-child(11) { text-align:left; overflow-wrap:anywhere; }
 #stockOverview td:nth-child(11) button { white-space:normal; width:auto; max-width:100%; }
 #stockOverview th:nth-child(12) { width:220px; }
+
+/* Stock : fiches tactiles sur téléphone et petite tablette */
+@media (max-width: 900px) {
+  main:has(#stockOverview:not([hidden])) { padding-inline:12px; }
+  #stockOverview { padding:12px !important; min-width:0; }
+  #stockOverview .search-filter-container { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  #stockOverview .search-filter-container label:first-child { grid-column:1/-1; }
+  #stockOverview .search-filter-container label { min-width:0; }
+  #stockOverview .filter-input { font-size:16px; }
+  #stockOverview .table-responsive { overflow:visible; box-shadow:none; background:transparent; }
+  #stockOverview table, #stockOverview tbody { display:block !important; width:100% !important; min-width:0 !important; }
+  #stockOverview thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  #stockOverview tbody tr { display:grid !important; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:0 12px; margin:0 0 14px; padding:12px; border:1px solid #d5e0e7; border-radius:10px; background:white; }
+  #stockOverview tbody td { display:block !important; width:auto !important; min-width:0; padding:8px 0; text-align:left; overflow-wrap:anywhere; border-bottom:1px solid #edf0f3; }
+  #stockOverview tbody td::before { display:block; font-size:12px; font-weight:600; color:#526575; }
+  #stockOverview td:nth-child(1)::before { content:"Code produit"; }
+  #stockOverview td:nth-child(2)::before { content:"Désignation"; }
+  #stockOverview td:nth-child(3)::before { content:"Magasin"; }
+  #stockOverview td:nth-child(4)::before { content:"Unité"; }
+  #stockOverview td:nth-child(5)::before { content:"Stock actuel"; }
+  #stockOverview td:nth-child(6)::before { content:"Minimum"; }
+  #stockOverview td:nth-child(7)::before { content:"Maximum"; }
+  #stockOverview td:nth-child(8)::before { content:"Couverture"; }
+  #stockOverview td:nth-child(9)::before { content:"État"; }
+  #stockOverview td:nth-child(10)::before { content:"Quantité proposée"; }
+  #stockOverview td:nth-child(11)::before { content:"Suivi des commandes"; }
+  #stockOverview td:nth-child(12)::before { content:"Comptage physique"; }
+  #stockOverview td:nth-child(1), #stockOverview td:nth-child(2), #stockOverview td:nth-child(11), #stockOverview td:nth-child(12), #stockOverview td[colspan] { grid-column:1/-1; }
+  #stockOverview td:nth-child(2) { font-weight:600; }
+  #stockOverview td:nth-child(5) { font-size:20px; font-weight:700; color:#003d66; }
+  #stockOverview td[colspan]::before { content:none; }
+  #stockOverview button { min-height:44px; font-size:14px !important; max-width:100%; }
+  #stockOverview td:nth-child(11) button { display:block; width:100%; margin:8px 0 !important; }
+  #stockOverview input[type=number] { min-height:44px; font-size:16px; max-width:100%; }
+  dialog { max-width:calc(100vw - 24px) !important; max-height:85dvh !important; margin:auto; overflow:auto; }
+  dialog button { min-height:44px; }
+  dialog input[type=number] { font-size:16px; }
+}
