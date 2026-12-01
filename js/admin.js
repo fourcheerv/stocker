@@ -608,6 +608,10 @@ function setupEventListeners() {
     }
   });
   
+  document.getElementById('movementFilter').addEventListener('change', () => {
+    currentPage = 1;
+    filterData();
+  });
   document.getElementById('magasinFilter').addEventListener('change', () => {
     currentPage = 1;
     filterData();
@@ -657,6 +661,7 @@ function resetFilters() {
   document.getElementById('clearDateFilter').hidden = false;
   document.getElementById('commandeFilter').value = '';
   document.getElementById('magasinFilter').value = '';
+  document.getElementById('movementFilter').value = '';
   currentPage = 1;
   filterData();
 }
@@ -702,7 +707,12 @@ function canViewAccountDocument(doc) {
   return doc.axe1 === account;
 }
 
+function matchesMovement(doc, movement) {
+  return !movement || (doc.type_mouvement || 'sortie') === movement;
+}
+
 function filterData() {
+  const movement = document.getElementById('movementFilter')?.value || '';
   const searchTerm = document.getElementById('searchInput').value.trim().toLowerCase();
   const filterValue = document.getElementById('filterSelect').value;
   const dateFilterValue = document.getElementById('dateFilter').value;
@@ -717,6 +727,7 @@ function filterData() {
 
   filteredDocs = allDocs.filter(doc => {
     if (!canViewAccountDocument(doc)) return false;
+    if (!matchesMovement(doc, movement)) return false;
     const rawCode = doc.code_produit ?? doc.codeproduit;
     const normalizedCode = rawCode ? String(rawCode).trim().toLowerCase() : '';
 
