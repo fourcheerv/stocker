@@ -2017,12 +2017,52 @@ function renderStockOverview() {
     }
     tr.lastChild.style.fontWeight = 'bold';
     tr.lastChild.style.color = item.state === 'rupture' ? '#b91c1c' : item.state === 'bas' ? '#a65a00' : '#166534';
+    if (inventoryMode) {
+      const td = tr.insertCell();
+      const state = getStockStateForCode(item.code);
+      if (state && canInventory()) {
+        const input = document.createElement('input');
+        input.type = 'number'; input.min = '0'; input.step = 'any'; input.placeholder = 'À compter'; input.style.width = '90px';
+        const draft = inventoryDrafts.get(item.code);
+        if (draft) input.value = draft.raw;
+        const diff = document.createElement('span');
+        const button = document.createElement('button'); button.type = 'button'; button.textContent = 'Valider';
+        const refresh = () => {
+          const n = Number(input.value);
+          const valid = input.value.trim() !== '' && Number.isFinite(n) && n >= 0;
+          diff.textContent = valid ? ' Écart : ' + (n-item.stockActuel) : '';
+          button.disabled = !valid;
+        };
+        input.addEventListener('input', () => { inventoryDrafts.set(item.code,{raw:input.value,rev:state._rev}); refresh(); });
+        button.addEventListener('click', async () => {
+          button.disabled = true;
+          try {
+            const saved = inventoryDrafts.get(item.code);
+            if (!saved) return;
+            await validateInventory(item, saved);
+            inventoryDrafts.delete(item.code);
+            await loadData(); renderStockOverview();
+          } catch(error) { alert(error.message); }
+          finally { refresh(); }
+        });
+        td.append(input,diff,button); refresh();
+      } else td.textContent = 'État de stock requis';
+      const history = Object.values(state?.inventaires || {});
+      if (history.length) {
+        const details = document.createElement('details');
+        const summary = document.createElement('summary'); summary.textContent = 'Historique ('+history.length+')'; details.append(summary);
+        for (const entry of history.slice().reverse()) {
+          const p = document.createElement('p'); p.textContent = entry.date + ' · ' + entry.stock_avant + ' → ' + entry.stock_apres + ' · ' + entry.motif + ' · ' + entry.compte; details.append(p);
+        }
+        td.append(details);
+      }
+    }
     tbody.appendChild(tr);
   }
   if (!shown.length) {
     const tr = tbody.insertRow();
     const td = tr.insertCell();
-    td.colSpan = 9;
+    td.colSpan = inventoryMode ? 10 : 9;
     td.textContent = 'Aucune référence suivie correspondant aux filtres.';
   }
 }
@@ -2032,6 +2072,20 @@ function setupStockOverview() {
   if (!button) return;
   if (isBobinesAccount()) { button.hidden = true; button.style.display = 'none'; return; }
   const panel = document.getElementById('stockOverview');
+  if (canInventory()) {
+    const toggle = document.createElement('button'); toggle.type = 'button'; toggle.textContent = 'Démarrer un inventaire';
+    panel.prepend(toggle);
+    toggle.addEventListener('click', () => {
+      if (inventoryMode && inventoryDrafts.size && !confirm('Abandonner les comptages non validés ?')) return;
+      inventoryMode = !inventoryMode;
+      if (!inventoryMode) inventoryDrafts.clear();
+      toggle.textContent = inventoryMode ? 'Terminer l’inventaire' : 'Démarrer un inventaire';
+      const header = panel.querySelector('thead tr');
+      if (inventoryMode) { const th = document.createElement('th'); th.id = 'inventoryHeader'; th.textContent = 'Comptage physique'; header.append(th); }
+      else document.getElementById('inventoryHeader')?.remove();
+      renderStockOverview();
+    });
+  }
   button.addEventListener('click', () => {
     panel.hidden = !panel.hidden;
     button.setAttribute('aria-expanded', String(!panel.hidden));
@@ -2073,4 +2127,25 @@ async function cancelStockMovement(id) {
     await loadData();
     alert('Mouvement annulé. Stock corrigé.');
   } catch(error) { alert(error.message || 'Annulation impossible'); }
+}
+
+let inventoryMode = false;
+const inventoryDrafts = new Map();
+function canInventory() {
+  return ['Admin','SCT=E760329','SCT=E762329'].includes(window.StockerAuth.sessionStore.getItem('currentAccount'));
+}
+async function validateInventory(item, draft) {
+  if (!canInventory() || !canViewAccountDocument(item.doc) || !isTrackedMagasin(item.doc.magasin)) throw new Error('Inventaire interdit');
+  const physical = Number(draft.raw);
+  if (!draft.raw.trim() || !Number.isFinite(physical) || physical < 0) throw new Error('Quantité invalide');
+  const state = await localDB.get(getStockStateDocId(item.code));
+  if (state._rev !== draft.rev) throw new Error('Stock modifié depuis le comptage. Rechargez et recomptez.');
+  const before = Number(state.stock_actuel);
+  if (!Number.isFinite(before) || before < 0) throw new Error('Stock invalide');
+  const reason = prompt('Motif ou référence de l’inventaire :','Inventaire physique');
+  if (!reason || !reason.trim()) throw new Error('Validation abandonnée');
+  if (!confirm('Valider le comptage : '+before+' → '+physical+' ?')) throw new Error('Validation abandonnée');
+  const date = new Date().toISOString();
+  const id = date + '-' + Math.random().toString(36).slice(2);
+  await localDB.put({...state,stock_actuel:physical,updated_at:date,inventaires:{...state.inventaires,[id]:{date,stock_avant:before,stock_apres:physical,ecart:physical-before,motif:reason.trim(),compte:window.StockerAuth.sessionStore.getItem('currentAccount')}}});
 }
