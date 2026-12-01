@@ -1,4 +1,4 @@
-const CACHE_NAME = "stocker-cache-v3";
+const CACHE_NAME = "stocker-cache-v4";
 const APP_SHELL = [
   "/stocker/",
   "/stocker/index.html",
@@ -35,7 +35,7 @@ self.addEventListener("activate", (event) => {
     caches.keys().then((cacheNames) =>
       Promise.all(
         cacheNames.map((cacheName) => {
-          if (cacheName !== CACHE_NAME) {
+          if (cacheName.startsWith("stocker-cache-") && cacheName !== CACHE_NAME) {
             return caches.delete(cacheName);
           }
           return undefined;
@@ -51,6 +51,7 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
 
   const url = new URL(request.url);
+  if (url.origin === self.location.origin && url.pathname.startsWith("/stocker/test/")) return;
 
   if (request.mode === "navigate") {
     event.respondWith(
