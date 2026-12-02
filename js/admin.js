@@ -1612,7 +1612,12 @@ async function sendFilteredOrderEmail() {
   if (!canPurchase()) { alert('Contactez le magasin ou un administrateur'); return; }
   const items = buildLatestStockByProduct(filteredDocs.filter(d=>canViewAccountDocument(d)&&isTrackedMagasin(d.magasin)));
   const panel = document.createElement('dialog');
-  panel.style.maxWidth='90vw'; panel.style.maxHeight='85vh'; panel.style.overflow='auto';
+  Object.assign(panel.style, {
+    position: 'fixed', inset: '0', margin: 'auto',
+    width: 'min(760px, calc(100vw - 32px))',
+    maxWidth: 'calc(100vw - 32px)', maxHeight: '85vh',
+    boxSizing: 'border-box', overflow: 'auto'
+  });
   const heading=document.createElement('h3');heading.textContent='Préparer le mail aux achats';panel.append(heading);
   const rows=[];
   for(const item of items){
