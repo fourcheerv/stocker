@@ -307,7 +307,7 @@ function setBobinesFilterVisibility(hidden) {
   ['commandeFilterContainer', 'magasinFilterContainer'].forEach((id) => {
     const element = document.getElementById(id);
     if (element) {
-      element.style.display = hidden ? 'none' : '';
+      element.style.display = (hidden || (id==='commandeFilterContainer' && !canPurchase())) ? 'none' : '';
     }
   });
 }
@@ -448,6 +448,7 @@ function checkAuth() {
 
 function applyAccountFilter(account) {
   const filterSelect = document.getElementById('filterSelect');
+  const orderCard=document.getElementById('toOrderCount')?.closest('.stat-card'); if(orderCard&&!canPurchase()) orderCard.style.display='none';
   const currentServiceLabel = document.getElementById('currentServiceLabel');
   const urlParams = new URLSearchParams(window.location.search);
   const fromIndex = urlParams.get('fromIndex');
@@ -584,6 +585,7 @@ function setupEventListeners() {
   clearDateFilter.hidden = !dateFilter.value;
   
   document.getElementById('commandeFilter').addEventListener('change', async () => {
+    if (!canPurchase()) { document.getElementById('commandeFilter').value=''; return; }
     currentPage = 1;
     filterData();
 
@@ -719,7 +721,7 @@ function filterData() {
   const searchTerm = document.getElementById('searchInput').value.trim().toLowerCase();
   const filterValue = document.getElementById('filterSelect').value;
   const dateFilterValue = document.getElementById('dateFilter').value;
-  const commandeFilter = document.getElementById('commandeFilter').value;
+  const commandeFilter = canPurchase() ? document.getElementById('commandeFilter').value : '';
   const magasinFilter = document.getElementById('magasinFilter').value;
   const docsForOrderCalculation = filterValue
     ? allDocs.filter((doc) => doc.axe1 === filterValue)
@@ -1388,6 +1390,7 @@ function handleModalFiles(fileList) {
 }
 
 function showOrderMailPrompt() {
+  if (!canPurchase()) return Promise.resolve('cancel');
   return new Promise((resolve) => {
     const overlay = document.createElement('div');
     overlay.style.position = 'fixed';
@@ -1614,7 +1617,7 @@ async function exportAndSendEmail() {
 }
 
 async function sendFilteredOrderEmail() {
-  if (!canPurchase()) { alert('Contactez le magasin ou un administrateur'); return; }
+  if (!canPurchase()) { alert('Fonction réservée au compte Admin'); return; }
   const items = buildLatestStockByProduct(filteredDocs.filter(d=>canViewAccountDocument(d)&&isTrackedMagasin(d.magasin)));
   const panel = document.createElement('dialog');
   panel.className='purchase-dialog';
@@ -2002,9 +2005,9 @@ function renderStockOverview() {
   document.getElementById('stockSummary').textContent = rows.length + ' références · ' + rows.filter(x => x.state === 'rupture').length + ' ruptures · ' + rows.filter(x => x.state === 'bas').length + ' stocks bas';
   const tbody = document.getElementById('stockOverviewRows');
   tbody.replaceChildren();
-  const labels = {rupture:'Rupture', bas:'À commander', max:'Max atteint', ok:'Correct'};
+  const labels = {rupture:'Rupture', bas:canPurchase()?'À commander':'Stock bas', max:'Max atteint', ok:'Correct'};
   const priority = {rupture:0,bas:1,ok:2,max:3};
-  const shown = rows.filter(x => (!status || x.state === status) && (!reorderOnly || reorderProposal(x).needed)).sort((a,b) => priority[a.state]-priority[b.state] || a.code.localeCompare(b.code));
+  const shown = rows.filter(x => (!status || x.state === status) && (!canPurchase() || !reorderOnly || reorderProposal(x).needed)).sort((a,b) => priority[a.state]-priority[b.state] || a.code.localeCompare(b.code));
   for (const item of shown) {
     const tr = document.createElement('tr');
     const coverage = getCoverageDaysForProduct(item.code,item.stockActuel,stockCalculationDocs.filter(isConsumptionExport));
@@ -2016,6 +2019,7 @@ function renderStockOverview() {
     tr.lastChild.style.fontWeight = 'bold';
     tr.lastChild.style.color = item.state === 'rupture' ? '#b91c1c' : item.state === 'bas' ? '#a65a00' : '#166534';
     tbody.appendChild(tr);
+    if (canPurchase()) {
     const orderCell = document.createElement('td');
     tr.appendChild(orderCell);
     const trackingCell=tr.insertCell();
@@ -2026,6 +2030,7 @@ function renderStockOverview() {
     if (proposal.qty===0 && pendingOrderQuantity(getStockStateForCode(item.code))>0 && ['bas','rupture'].includes(item.state)) tr.cells[8].textContent='Réapprovisionnement en cours';
     renderPurchaseTracking(trackingCell,item);
     } catch (error) { console.error('Affichage réapprovisionnement', error); orderCell.textContent = 'Suivi indisponible'; }
+    }
     if (inventoryMode) {
       const td = tr.insertCell();
       const state = getStockStateForCode(item.code);
@@ -2094,7 +2099,7 @@ function setupStockOverview() {
   check.addEventListener('change', () => { reorderOnly = check.checked; renderStockOverview(); });
   const exportButton = document.createElement('button'); exportButton.type = 'button'; exportButton.style.cssText='padding:8px 12px;border:1px solid #075985;border-radius:6px;background:#075985;color:white;cursor:pointer'; exportButton.textContent = 'Exporter les propositions CSV';
   exportButton.addEventListener('click', exportReorderProposals);
-  controls.append(label, exportButton); panel.prepend(controls);
+  controls.append(label, exportButton); if(canPurchase()) panel.prepend(controls); else { orderHeader.hidden=true; trackingHeader.hidden=true; orderHeader.style.display='none'; trackingHeader.style.display='none'; panel.querySelector('#stockStatus option[value="bas"]').textContent='Stock bas'; }
   if (canInventory()) {
     const toggle = document.createElement('button'); toggle.type = 'button'; toggle.textContent = 'Démarrer un inventaire'; stylePurchaseButton(toggle);
     panel.prepend(toggle);
@@ -2159,7 +2164,7 @@ function canInventory() {
   return window.StockerAuth.sessionStore.getItem('currentAccount') === 'Admin';
 }
 function canPurchase() {
-  return ['Admin','SCT=E760329','SCT=E762329'].includes(window.StockerAuth.sessionStore.getItem('currentAccount'));
+  return window.StockerAuth.sessionStore.getItem('currentAccount') === 'Admin';
 }
 async function validateInventory(item, draft) {
   if (!canInventory() || !canViewAccountDocument(item.doc) || !isTrackedMagasin(item.doc.magasin)) throw new Error('Inventaire interdit');
@@ -2186,6 +2191,7 @@ function reorderProposal(item) {
   return {needed,qty:needed ? (max>0 ? Math.max(0,Number((max-a-pending).toFixed(8))) : null) : 0,invalid:false};
 }
 async function exportReorderProposals() {
+  if (!canPurchase()) { alert('Fonction réservée au compte Admin'); return; }
   try {
     await loadData();
     const search = document.getElementById('stockSearch').value.trim().toLowerCase();
