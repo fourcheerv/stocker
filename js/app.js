@@ -371,7 +371,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   const movement = document.getElementById('type_mouvement');
   const allowed = !!currentAccount;
-  if (currentAccount !== 'Admin') movement.querySelector('option[value="regularisation"]')?.remove();
+
   document.getElementById('movementGroup').hidden = !allowed;
   document.getElementById('movementGroup').style.display = allowed ? '' : 'none';
   movement.disabled = !allowed;
@@ -379,7 +379,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     const entry = allowed && movement.value === 'entree';
     document.getElementById('receiptFields').hidden = !entry;
     document.getElementById('receiptFields').style.display = entry ? '' : 'none';
-    const correction = currentAccount === 'Admin' && movement.value === 'regularisation';
+    const correction = allowed && movement.value === 'regularisation';
     document.querySelector('label[for="quantité_consommee"]').textContent = correction ? 'Stock physique constaté' : entry ? 'Quantité réceptionnée' : 'Quantité consommée';
     document.getElementById('quantité_consommee').min = correction ? '0' : '1';
     refreshStockLock();
@@ -719,8 +719,8 @@ document.getElementById("stockForm").addEventListener("submit", async (e) => {
     isSubmitting = false; restoreSelectedScanMode(); return;
   }
 
-  if (!currentAccount || (form.get('type_mouvement') === 'regularisation' && currentAccount !== 'Admin')) {
-    alert('Mouvement non autorisé : régularisation réservée à Admin.');
+  if (!currentAccount) {
+    alert('Mouvement non autorisé : compte non connecté.');
     isSubmitting = false; restoreSelectedScanMode(); return;
   }
   const regularisation = form.get('type_mouvement') === 'regularisation';
