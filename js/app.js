@@ -312,12 +312,22 @@ async function upsertStockState(code, stockActuel, stockMin, stockMax) {
   }
 }
 
+const destinationServices = {"SCT=E260329":"SCE Informations Sportives","SCT=E272329":"SCE Support Rédaction","SCT=E370329":"Maintenance Machines","SCT=E382329":"Service Rotatives","SCT=E390329":"Service Expédition","SCT=E500329":"Direction Vente","SCT=E730329":"LER Charges","SCT=E736329":"Service Travaux","SCT=E760329":"Achats Magasin","SCT=E762329":"Manutention Papier","SCT=E772329":"Coursiers","SCT=E860329":"Cantine","SCT=E359329":"SMI"};
+function canChooseService() { return ['Admin','SCT=E762329'].includes(currentAccount); }
+function setupDestinationService() {
+  const select=document.getElementById('axe1');
+  select.replaceChildren();
+  const services=canChooseService()?{...destinationServices,...(currentAccount==='Admin'?{Admin:'Compte Admin'}:{})}:{[currentAccount]:destinationServices[currentAccount]||currentAccount};
+  for(const [code,name] of Object.entries(services)) { const option=new Option(name,code); option.defaultSelected=code===currentAccount; select.add(option); }
+  select.value=currentAccount;
+  select.disabled=!canChooseService();
+}
 function updateUIForUserRole() {
   const adminLink = document.getElementById('adminLink');
   
   if (currentAccount) {
     adminLink.style.display = 'block';
-    adminLink.textContent = '📊 Voir mes enregistrements';
+    adminLink.textContent = canChooseService() ? '📊 Voir les enregistrements des services' : '📊 Voir mes enregistrements';
     // Ajout du paramètre fromIndex
     adminLink.href = `admin.html?fromIndex=true&account=${encodeURIComponent(currentAccount)}`;
   } else {
@@ -341,11 +351,6 @@ function initializeVoiceInputSupport() {
   window.VoiceInputEnhancer.attach("#remarques", {
     lang: "fr-FR",
     ariaLabel: "Dicter les remarques"
-  });
-
-  window.VoiceInputEnhancer.attach("#axe2", {
-    lang: "fr-FR",
-    ariaLabel: "Dicter l'axe 2"
   });
 }
 
@@ -391,6 +396,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   document.getElementById('stockForm').addEventListener('reset', () => setTimeout(refreshMovement, 0));
   refreshMovement();
   // Mise à jour de l'interface utilisateur
+  setupDestinationService();
   updateUIForUserRole(); 
   updateUserInterface();
   initializeVoiceInputSupport();
@@ -493,8 +499,7 @@ async function fillFormFromExcel(match) {
     "unité(s)": "unites",
     "A Commander": "a_commander",
     "Remarques:": "remarques",
-    "Magasin": "magasin",
-    "axe2": "axe2"
+    "Magasin": "magasin"
   };
 
   for (const [excelKey, formId] of Object.entries(map)) {
@@ -509,11 +514,7 @@ async function fillFormFromExcel(match) {
     stockMax: getNumberFromRow(match, ["Stock_Max", "Stock Max", "Stock maximum"], 0)
   });
 
-  if (!match["axe2"] || String(match["axe2"]).trim() === "") {
-    document.getElementById("axe2").value = "SUP=SEMPQRLER";
-  }
-
-  document.getElementById("axe1").value = currentAccount;
+  document.getElementById("axe2").value = "SUP=SEMPQRLER";
   updateSortieDate();
 
   await loadStockStateForCode(document.getElementById("code_produit").value, match);
@@ -778,6 +779,13 @@ document.getElementById("stockForm").addEventListener("submit", async (e) => {
     }
   });
 
+  const destination = canChooseService() ? String(form.get('axe1')||'') : currentAccount;
+  if (canChooseService() && !Object.prototype.hasOwnProperty.call(destinationServices,destination) && !(currentAccount==='Admin'&&destination==='Admin')) {
+    alert('Service destinataire invalide'); isSubmitting=false; restoreSelectedScanMode(); return;
+  }
+  record.axe1=destination;
+  record.axe2='SUP=SEMPQRLER';
+  record.compte_operateur=currentAccount;
   record.code_produit = codeProduit;
   record.type_mouvement = regularisation ? 'regularisation' : entree ? 'entree' : 'sortie';
   record.quantité_consommee = entree || regularisation ? 0 : quantiteConsommee;
