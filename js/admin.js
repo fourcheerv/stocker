@@ -167,7 +167,7 @@ const modalManager = {
     this.closeCurrent();
     
     const modal = document.createElement('div');
-    modal.className = 'modal';
+    modal.className = 'modal stocker-modal';
     modal.id = isEdit ? 'editModal' : 'detailsModal';
     modal.innerHTML = content;
     
@@ -1202,9 +1202,9 @@ function setupEditModal(doc) {
   editModalPhotos = [];
   const editableDoc = { ...doc };
   const modalContent = `
-    <div class="edit-modal-content">
+    <div class="edit-modal-content purchase-dialog">
       <span class="close-btn">&times;</span>
-      <h2>Modifier le mouvement</h2>
+      <h2 class="purchase-heading">Modifier le mouvement</h2><div class="purchase-content">
       ${isTrackedMagasin(doc.magasin) ? '<p>Les quantités et niveaux de stock historiques sont verrouillés. Une correction de stock nécessite un mouvement distinct.</p>' : ''}
       <form id="editForm">
         ${generateEditFields(editableDoc)}
@@ -1225,9 +1225,9 @@ function setupEditModal(doc) {
           <div id="previewContainerModal" class="preview-container"></div>
         </div>
       </form>
-      <div class="modal-actions">
-        <button id="saveEditBtn" class="btn-primary">Enregistrer</button>
-        <button id="cancelEditBtn" class="btn-secondary">Annuler</button>
+      </div><div class="modal-actions purchase-actions">
+        <button id="saveEditBtn" class="btn-primary purchase-send">Enregistrer</button>
+        <button id="cancelEditBtn" class="btn-secondary purchase-close">Annuler</button>
       </div>
     </div>
   `;
@@ -1764,9 +1764,9 @@ function showDetails(docId) {
     : null;
 
   let detailsHtml = `
-    <div class="modal-content">
+    <div class="modal-content purchase-dialog">
       <span class="close-btn">&times;</span>
-      <h3>Détails complet</h3>
+      <h3 class="purchase-heading">Détails du mouvement</h3><div class="purchase-content">
       ${cancellation ? '<p>Annulé — correction de stock : ' + Number(cancellation.delta) + '</p>' : ''}
       <div class="detail-grid">
         <div class="detail-item"><strong>Date:</strong> ${formatDateForDisplay(doc._id)}</div>
@@ -1803,7 +1803,7 @@ function showDetails(docId) {
     }
   }
 
-  detailsHtml += `</div></div>`;
+  detailsHtml += `</div></div></div>`;
   
   const modal = modalManager.openModal(detailsHtml);
   modal.querySelector('.close-btn').addEventListener('click', () => modalManager.closeCurrent());
@@ -2250,20 +2250,23 @@ function stylePurchaseButton(button,secondary=false){
 }
 function choosePurchaseReceipt(entries,remaining){
   return new Promise(resolve=>{
-    const dialog=document.createElement('dialog');
-    dialog.style.cssText='width:min(720px,90vw);max-height:85vh;overflow:auto;border:1px solid #cbd5e1;border-radius:12px;padding:24px';
-    const title=document.createElement('h2');title.textContent='Sélectionner une réception';dialog.append(title);
-    const info=document.createElement('p');info.textContent='Reste à recevoir : '+remaining+' unités. Le stock a déjà été mis à jour lors de la saisie de l’entrée.';dialog.append(info);
+    const dialog=document.createElement('dialog');dialog.className='purchase-dialog';
+    const title=document.createElement('h2');title.className='purchase-heading';title.id='receipt-dialog-title';title.textContent='Sélectionner une réception';dialog.setAttribute('aria-labelledby',title.id);dialog.append(title);
+    const content=document.createElement('div');content.className='purchase-content';dialog.append(content);
+    const info=document.createElement('p');info.className='purchase-intro';info.textContent='Reste à recevoir : '+remaining+' unités. Le stock a déjà été mis à jour lors de la saisie de l’entrée.';content.append(info);
     let selected=null;
-    const validate=document.createElement('button');validate.type='button';validate.textContent='Affecter la réception';stylePurchaseButton(validate);validate.disabled=true;
+    const validate=document.createElement('button');validate.type='button';validate.className='purchase-send';validate.textContent='Affecter la réception';validate.disabled=true;
     for(const entry of entries){
-      const label=document.createElement('label');label.style.cssText='display:flex;align-items:center;gap:12px;padding:12px;border:1px solid #cbd5e1;border-radius:6px;margin:8px 0';
+      const label=document.createElement('label');label.className='purchase-line receipt-line';
       const radio=document.createElement('input');radio.type='radio';radio.name='purchaseReceipt';radio.disabled=!(Number(entry.quantite_receptionnee)>0&&Number(entry.quantite_receptionnee)<=remaining);
-      const detail=document.createElement('span');detail.textContent=getDocDate(entry).toLocaleString('fr-FR')+' — '+entry.quantite_receptionnee+' unités — BL : '+(entry.numero_bl||'Non renseigné')+' — Fournisseur : '+(entry.fournisseur||'Non renseigné')+(radio.disabled?' (quantité incompatible)':'');
-      radio.onchange=()=>{selected=entry;validate.disabled=false;};label.append(radio,detail);dialog.append(label);
+      const detail=document.createElement('span');detail.className='purchase-product';
+      const name=document.createElement('strong');name.textContent=entry.quantite_receptionnee+' unités — '+getDocDate(entry).toLocaleString('fr-FR');
+      const meta=document.createElement('span');meta.className='purchase-meta';meta.textContent='BL : '+(entry.numero_bl||'Non renseigné')+' · Fournisseur : '+(entry.fournisseur||'Non renseigné')+(radio.disabled?' · Quantité incompatible':'');
+      detail.append(name,meta);radio.onchange=()=>{selected=entry;validate.disabled=false;};label.append(radio,detail);content.append(label);
     }
-    const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Fermer';stylePurchaseButton(cancel,true);cancel.onclick=()=>dialog.close();
+    const actions=document.createElement('div');actions.className='purchase-actions';dialog.append(actions);
+    const cancel=document.createElement('button');cancel.type='button';cancel.className='purchase-close';cancel.textContent='Fermer';cancel.onclick=()=>dialog.close();
     validate.onclick=()=>{dialog.returnValue='selected';dialog.close();};
-    dialog.append(cancel,validate);dialog.addEventListener('close',()=>{resolve(dialog.returnValue==='selected'?selected:null);dialog.remove();},{once:true});document.body.append(dialog);dialog.showModal();
+    actions.append(cancel,validate);dialog.addEventListener('close',()=>{resolve(dialog.returnValue==='selected'?selected:null);dialog.remove();},{once:true});document.body.append(dialog);dialog.showModal();
   });
 }
