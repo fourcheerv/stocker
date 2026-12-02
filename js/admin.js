@@ -1612,31 +1612,34 @@ async function sendFilteredOrderEmail() {
   if (!canPurchase()) { alert('Contactez le magasin ou un administrateur'); return; }
   const items = buildLatestStockByProduct(filteredDocs.filter(d=>canViewAccountDocument(d)&&isTrackedMagasin(d.magasin)));
   const panel = document.createElement('dialog');
-  Object.assign(panel.style, {
-    position: 'fixed', inset: '0', margin: 'auto',
-    width: 'min(760px, calc(100vw - 32px))',
-    maxWidth: 'calc(100vw - 32px)', maxHeight: '85vh',
-    boxSizing: 'border-box', overflow: 'auto'
-  });
-  const heading=document.createElement('h3');heading.textContent='Préparer le mail aux achats';panel.append(heading);
+  panel.className='purchase-dialog';
+  const heading=document.createElement('h3');heading.className='purchase-heading';heading.id='purchase-dialog-title';heading.textContent='Préparer le mail aux achats';panel.setAttribute('aria-labelledby',heading.id);panel.append(heading);
+  const content=document.createElement('div');content.className='purchase-content';panel.append(content);
+  const intro=document.createElement('p');intro.className='purchase-intro';intro.textContent='Sélectionnez les références et ajustez les quantités avant de valider la demande.';content.append(intro);
   const rows=[];
   for(const item of items){
     const p=reorderProposal(item);
     if(p.invalid||p.qty===null||p.qty<=0)continue;
     const state=getStockStateForCode(item.code);if(!state)continue;
-    const line=document.createElement('div');line.style.margin='12px 0';
+    const line=document.createElement('div');line.className='purchase-line';
     const check=document.createElement('input');check.type='checkbox';check.checked=true;
-    const label=document.createElement('span');label.textContent=' '+item.code+' — '+(item.latestDoc.designation||'')+' · stock '+item.stockActuel+' · attendu '+pendingOrderQuantity(state)+' · quantité ';
-    const input=document.createElement('input');input.type='number';input.min='0';input.step='any';input.value=p.qty;input.style.width='90px';
-    line.append(check,label,input);panel.append(line);rows.push({item,state,check,input});
+    check.setAttribute('aria-label','Sélectionner '+item.code);
+    const label=document.createElement('div');label.className='purchase-product';
+    const name=document.createElement('strong');name.textContent=item.code+' — '+(item.latestDoc.designation||'');
+    const meta=document.createElement('span');meta.className='purchase-meta';meta.textContent='Stock : '+item.stockActuel+' · En attente : '+pendingOrderQuantity(state);label.append(name,meta);
+    const qtyLabel=document.createElement('label');qtyLabel.className='purchase-qty';qtyLabel.textContent='Quantité';
+    const input=document.createElement('input');input.type='number';input.min='0';input.step='any';input.value=p.qty;input.setAttribute('aria-label','Quantité à commander pour '+item.code);qtyLabel.append(input);
+    line.append(check,label,qtyLabel);content.append(line);rows.push({item,state,check,input});
   }
   if(!rows.length){alert('Aucune proposition valide non couverte par une demande en cours.');return;}
-  const preview=document.createElement('pre');preview.style.whiteSpace='pre-wrap';panel.append(preview);
+  const previewTitle=document.createElement('h4');previewTitle.className='purchase-preview-title';previewTitle.textContent='Aperçu du mail';content.append(previewTitle);
+  const preview=document.createElement('pre');preview.className='purchase-preview';content.append(preview);
   const selected=()=>rows.filter(x=>x.check.checked).map(x=>({...x,qty:Number(x.input.value)}));
   const body=()=>['Bonjour,','Merci de procéder au réapprovisionnement des références suivantes :',...selected().map(x=>x.item.code+' | '+(x.item.latestDoc.designation||'')+' | '+x.qty+' '+(x.item.latestDoc.unites||'')),'Cordialement.'].join('\n');
   const refresh=()=>{preview.textContent=body();};panel.addEventListener('input',refresh);refresh();
-  const close=document.createElement('button');close.textContent='Fermer';close.onclick=()=>panel.close();panel.append(close);
-  const send=document.createElement('button');send.textContent=window.StockerAuth.isTest?'Simuler l’envoi':'Envoyer aux achats';panel.append(send);
+  const actions=document.createElement('div');actions.className='purchase-actions';panel.append(actions);
+  const close=document.createElement('button');close.className='purchase-close';close.textContent='Fermer';close.onclick=()=>panel.close();actions.append(close);
+  const send=document.createElement('button');send.textContent=window.StockerAuth.isTest?'Simuler l’envoi':'Envoyer aux achats';send.className='purchase-send';actions.append(send);
   send.onclick=async()=>{
     send.disabled=true;
     try{
