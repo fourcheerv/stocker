@@ -414,7 +414,7 @@ function initAdmin() {
   const fromIndex = urlParams.get('fromIndex');
 
 
-  if (fromIndex === 'true') {
+  if (fromIndex === 'true' && !['Admin','SCT=E762329'].includes(currentAccount)) {
     // Forcer le filtre sur le compte courant
     document.getElementById('filterSelect').value = currentAccount;
     document.getElementById('filterSelect').disabled = true;
@@ -438,7 +438,7 @@ function checkAuth() {
   // Autoriser l'accès si:
   // 1. C'est un admin OU
   // 2. On vient de index.html (paramètre fromIndex=true)
-  if (currentAccount !== 'Admin' && fromIndex !== 'true') {
+  if (!['Admin','SCT=E762329'].includes(currentAccount) && fromIndex !== 'true') {
     window.location.href = 'index.html';
     return;
   }
@@ -455,15 +455,16 @@ function applyAccountFilter(account) {
   // Ajouter la classe has-value au container du select
   const filterContainer = filterSelect.closest('.filter-container');
   
-  if (fromIndex === 'true') {
+  if (fromIndex === 'true' && !['Admin','SCT=E762329'].includes(account)) {
     filterSelect.value = account;
     filterSelect.disabled = true;
     currentServiceLabel.textContent = `Mes enregistrements (${getAxe1Label(account)})`;
     filterContainer.classList.add('has-value');
-  } else if (account === 'Admin') {
+  } else if (['Admin','SCT=E762329'].includes(account)) {
     filterSelect.disabled = false;
     filterSelect.value = '';
-    currentServiceLabel.textContent = 'Tous les comptes (mode Admin)';
+    currentServiceLabel.textContent = account === 'Admin' ? 'Tous les comptes (mode Admin)' : 'Tous les services (Manutention Papier)';
+    if(account==='SCT=E762329') for(const option of filterSelect.options) if(option.value==='BOB329'||option.value==='Admin') option.hidden=true;
     filterContainer.classList.remove('has-value');
   } else {
     filterSelect.value = account;
@@ -658,7 +659,7 @@ function resetFilters() {
   document.getElementById('searchInput').value = '';
   const account = window.StockerAuth.sessionStore.getItem('currentAccount');
   const accountFilter = document.getElementById('filterSelect');
-  accountFilter.value = account === 'Admin' && !accountFilter.disabled ? '' : (account || '');
+  accountFilter.value = ['Admin','SCT=E762329'].includes(account) && !accountFilter.disabled ? '' : (account || '');
   document.getElementById('dateFilter').value = formatToDateTimeLocal(new Date()).slice(0, 10);
   document.getElementById('clearDateFilter').hidden = false;
   document.getElementById('commandeFilter').value = '';
@@ -706,7 +707,7 @@ function canViewAccountDocument(doc) {
   if (account === 'Admin') return true;
   if (!account) return false;
   if (doc.axe1 === 'BOB329' || doc.type === 'bobine') return account === 'BOB329';
-  return doc.axe1 === account;
+  return doc.axe1 === account || (account==='SCT=E762329' && /^SCT=/.test(doc.axe1||''));
 }
 
 function matchesMovement(doc, movement) {
@@ -848,8 +849,8 @@ function renderTable() {
       <td>
         <div class="action-buttons-container">
           <button class="view-btn" data-id="${doc._id}">👁️</button>
-          <button class="edit-btn" data-id="${doc._id}">✏️</button>
-          ${shouldDisplayStock ? (getCancellation(doc) ? '<strong>Annulé</strong>' : `<button class="delete-btn" data-id="${doc._id}" title="Annuler le mouvement">Annuler</button>`) : `<button class="delete-btn" data-id="${doc._id}">🗑️</button>`}
+          ${canModifyAccountDocument(doc) ? `<button class="edit-btn" data-id="${doc._id}">✏️</button>` : ""}
+          ${!canModifyAccountDocument(doc) ? "" : shouldDisplayStock ? (getCancellation(doc) ? '<strong>Annulé</strong>' : `<button class="delete-btn" data-id="${doc._id}" title="Annuler le mouvement">Annuler</button>`) : `<button class="delete-btn" data-id="${doc._id}">🗑️</button>`}
         </div>
       </td>
     `;
@@ -1031,7 +1032,7 @@ function renderTopProducts(topProducts) {
 
 function updateStats() {
   const currentAccount = window.StockerAuth.sessionStore.getItem('currentAccount');
-  const isAdmin = currentAccount === 'Admin';
+  const isAdmin = ['Admin','SCT=E762329'].includes(currentAccount);
   
   // Filtrer les données par service (sauf pour l'admin)
   const filteredByAccount = isAdmin 
@@ -1270,8 +1271,12 @@ function setupEditModal(doc) {
   });
 }
 
+function canModifyAccountDocument(doc) {
+  const account=window.StockerAuth.sessionStore.getItem('currentAccount');
+  return account==='Admin'||(canViewAccountDocument(doc)&&doc.axe1===account);
+}
 function canEditMovementField(doc, key) {
-  if (['_id','_rev','axe1','type','type_mouvement','photos','a_commander'].includes(key) || key.startsWith('_')) return false;
+  if (['_id','_rev','axe1','axe2','compte_operateur','type','type_mouvement','photos','a_commander'].includes(key) || key.startsWith('_')) return false;
   if (!isTrackedMagasin(doc.magasin)) return key !== 'magasin';
   return ['remarques','fournisseur','numero_commande','numero_bl','axe2'].includes(key);
 }
@@ -1326,7 +1331,7 @@ function getInputField(key, value, isBobine = false) {
 async function saveEditedDoc(docId) {
   try {
     const doc = await localDB.get(docId);
-    if (!canViewAccountDocument(doc) || doc.type === 'stock_state') {
+    if (!canModifyAccountDocument(doc) || doc.type === 'stock_state') {
       throw new Error('Modification interdite pour ce compte');
     }
     const form = document.getElementById('editForm');
@@ -1735,7 +1740,7 @@ async function confirmDelete(docId) {
 async function deleteDocs(docIds) {
   try {
     const docs = await Promise.all(docIds.map(id => localDB.get(id)));
-    if (docs.some(doc => !canViewAccountDocument(doc) || isTrackedMagasin(doc.magasin) || doc.type === 'stock_state')) {
+    if (docs.some(doc => !canModifyAccountDocument(doc) || isTrackedMagasin(doc.magasin) || doc.type === 'stock_state')) {
       throw new Error('Suppression interdite pour ce compte');
     }
     const toDelete = docs.map(doc => ({ _id: doc._id, _rev: doc._rev, _deleted: true }));
@@ -2129,7 +2134,7 @@ function cancellationDelta(doc) {
 async function cancelStockMovement(id) {
   try {
     const doc = await localDB.get(id);
-    if (!canViewAccountDocument(doc) || !isTrackedMagasin(doc.magasin)) throw new Error('Annulation interdite');
+    if (!canModifyAccountDocument(doc) || !isTrackedMagasin(doc.magasin)) throw new Error('Annulation interdite');
     const account = window.StockerAuth.sessionStore.getItem('currentAccount');
     if (!['Admin','SCT=E760329','SCT=E762329'].includes(account)) throw new Error('Contactez le magasin ou un administrateur');
     const state = await localDB.get(getStockStateDocId(doc.code_produit || doc.codeproduit));
