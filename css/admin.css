@@ -1319,3 +1319,18 @@ main:has(#stockOverview:not([hidden])) { max-width: 1800px; }
 .purchase-dialog .purchase-send:disabled { opacity:.55; cursor:wait; }
 .purchase-dialog :focus-visible { outline:3px solid #4b9edb; outline-offset:2px; }
 @media(max-width:600px) { .purchase-dialog .purchase-heading { padding:16px; font-size:1.1rem; } .purchase-dialog .purchase-content { padding:14px; } .purchase-dialog .purchase-line { grid-template-columns:24px minmax(0,1fr); gap:8px; padding:12px; } .purchase-dialog .purchase-qty { grid-column:2; width:100%; max-width:150px; } .purchase-dialog .purchase-actions { padding:14px; } .purchase-dialog .purchase-actions button { flex:1 1 130px; } }
+
+/* Composants communs des fenêtres Stocker */
+.purchase-dialog .receipt-line { grid-template-columns:24px minmax(0,1fr); cursor:pointer; }
+.purchase-dialog .receipt-line input[type=radio] { width:20px; height:20px; margin:0; accent-color:#17649a; }
+.purchase-dialog .receipt-line:has(input:checked) { border-color:#17649a; background:#eaf3fa; }
+.purchase-dialog .receipt-line:has(input:disabled) { opacity:.65; cursor:not-allowed; }
+.stocker-modal { background:rgba(15,30,48,.58); padding:16px; box-sizing:border-box; }
+.stocker-modal > .purchase-dialog { position:relative; inset:auto; margin:0; flex:0 1 auto; padding:0; text-align:left; }
+.stocker-modal .purchase-dialog > .purchase-heading { display:block; margin:0; padding-right:60px; }
+.stocker-modal .purchase-dialog > .close-btn { position:absolute; top:12px; right:14px; margin:0; color:white; width:40px; height:40px; display:flex; align-items:center; justify-content:center; border-radius:8px; background:rgba(255,255,255,.12); z-index:1; }
+.stocker-modal .purchase-actions { margin-top:0; }
+.stocker-modal .detail-grid { grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr)); gap:12px; margin:0; }
+.stocker-modal .detail-item { background:#f6f8fb; border:1px solid #dce5ee; border-radius:10px; padding:12px; overflow-wrap:anywhere; }
+.stocker-modal .purchase-content .form-group { margin-bottom:12px; }
+@media(max-width:600px) { .stocker-modal .purchase-dialog > .purchase-heading { padding-right:60px; } .stocker-modal .purchase-dialog > .close-btn { top:7px; right:8px; } .stocker-modal .photo-buttons { flex-wrap:wrap; } }
