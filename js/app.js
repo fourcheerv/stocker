@@ -370,7 +370,8 @@ window.addEventListener("DOMContentLoaded", async () => {
   if (!window.StockerAuth.isTest) { setupRemoteDB(); startSync(); }
 
   const movement = document.getElementById('type_mouvement');
-  const allowed = ['Admin','SCT=E760329','SCT=E762329'].includes(currentAccount);
+  const allowed = !!currentAccount;
+  if (currentAccount !== 'Admin') movement.querySelector('option[value="regularisation"]')?.remove();
   document.getElementById('movementGroup').hidden = !allowed;
   document.getElementById('movementGroup').style.display = allowed ? '' : 'none';
   movement.disabled = !allowed;
@@ -378,7 +379,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     const entry = allowed && movement.value === 'entree';
     document.getElementById('receiptFields').hidden = !entry;
     document.getElementById('receiptFields').style.display = entry ? '' : 'none';
-    const correction = allowed && movement.value === 'regularisation';
+    const correction = currentAccount === 'Admin' && movement.value === 'regularisation';
     document.querySelector('label[for="quantité_consommee"]').textContent = correction ? 'Stock physique constaté' : entry ? 'Quantité réceptionnée' : 'Quantité consommée';
     document.getElementById('quantité_consommee').min = correction ? '0' : '1';
     refreshStockLock();
@@ -718,7 +719,11 @@ document.getElementById("stockForm").addEventListener("submit", async (e) => {
     isSubmitting = false; restoreSelectedScanMode(); return;
   }
 
-  const regularisation = form.get('type_mouvement') === 'regularisation' && ['Admin','SCT=E760329','SCT=E762329'].includes(currentAccount);
+  if (!currentAccount || (form.get('type_mouvement') === 'regularisation' && currentAccount !== 'Admin')) {
+    alert('Mouvement non autorisé : régularisation réservée à Admin.');
+    isSubmitting = false; restoreSelectedScanMode(); return;
+  }
+  const regularisation = form.get('type_mouvement') === 'regularisation';
   if (regularisation) {
     const raw = String(form.get('quantité_consommee') ?? '').trim();
     const reason = String(form.get('remarques') || '').trim();
@@ -749,7 +754,7 @@ document.getElementById("stockForm").addEventListener("submit", async (e) => {
     return;
   }
 
-  const entree = form.get('type_mouvement') === 'entree' && ['Admin','SCT=E760329','SCT=E762329'].includes(currentAccount);
+  const entree = form.get('type_mouvement') === 'entree';
   if (!regularisation && !entree && quantiteConsommee > stockActuel) {
     alert("Déstockage impossible : la quantité dépasse le stock actuel.");
     isSubmitting = false;
