@@ -1609,7 +1609,7 @@ async function exportAndSendEmail() {
 }
 
 async function sendFilteredOrderEmail() {
-  if (!canInventory()) { alert('Contactez le magasin ou un administrateur'); return; }
+  if (!canPurchase()) { alert('Contactez le magasin ou un administrateur'); return; }
   const items = buildLatestStockByProduct(filteredDocs.filter(d=>canViewAccountDocument(d)&&isTrackedMagasin(d.magasin)));
   const panel = document.createElement('dialog');
   panel.style.maxWidth='90vw'; panel.style.maxHeight='85vh'; panel.style.overflow='auto';
@@ -2126,6 +2126,7 @@ async function cancelStockMovement(id) {
     if (!['Admin','SCT=E760329','SCT=E762329'].includes(account)) throw new Error('Contactez le magasin ou un administrateur');
     const state = await localDB.get(getStockStateDocId(doc.code_produit || doc.codeproduit));
     if (state.annulations?.[id]) throw new Error('Mouvement déjà annulé');
+    if (doc.type_mouvement === 'regularisation' && account !== 'Admin') throw new Error('Annulation de régularisation réservée à Admin');
     const delta = cancellationDelta(doc);
     const before = Number(state.stock_actuel);
     const after = before + delta;
@@ -2142,6 +2143,9 @@ async function cancelStockMovement(id) {
 let inventoryMode = false;
 const inventoryDrafts = new Map();
 function canInventory() {
+  return window.StockerAuth.sessionStore.getItem('currentAccount') === 'Admin';
+}
+function canPurchase() {
   return ['Admin','SCT=E760329','SCT=E762329'].includes(window.StockerAuth.sessionStore.getItem('currentAccount'));
 }
 async function validateInventory(item, draft) {
@@ -2198,7 +2202,7 @@ function renderPurchaseTracking(cell,item){
     const remaining=Math.max(0,o.quantite-(o.recu||0));
     line.style.cssText='padding:8px;margin:4px 0;border:1px solid #d5e0e7;border-radius:6px;text-align:left';
     line.textContent=(o.statut==='annulee'?'Annulée':remaining===0?'Réceptionnée':o.statut==='commandee'?'En attente de livraison':'Demande envoyée')+' · '+(o.recu||0)+'/'+o.quantite+' reçues · reste '+remaining;
-    if(canInventory()&&remaining>0&&o.statut!=='annulee'){
+    if(canPurchase()&&remaining>0&&o.statut!=='annulee'){
       for(const [label,action] of [['Confirmer commande','commandee'],['Affecter une entrée','reception'],['Annuler demande','annulee']]){
         if(action==='commandee'&&o.statut==='commandee')continue;
         const b=document.createElement('button');b.type='button';b.textContent=label;stylePurchaseButton(b,action==='annulee');b.onclick=()=>updatePurchaseTracking(item,id,action);line.append(b);
@@ -2209,7 +2213,7 @@ function renderPurchaseTracking(cell,item){
 }
 async function updatePurchaseTracking(item,id,action){
   try{
-    if(!canInventory()||!canViewAccountDocument(item.doc))throw Error('Accès interdit');
+    if(!canPurchase()||!canViewAccountDocument(item.doc))throw Error('Accès interdit');
     const state=await localDB.get(getStockStateDocId(item.code));
     const o=state.demandes_achat?.[id];if(!o||o.statut==='annulee'||o.recu>=o.quantite)throw Error('Demande clôturée');
     const next={...o};
