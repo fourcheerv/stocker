@@ -3,6 +3,9 @@ const urlParams = new URLSearchParams(window.location.search);
 const urlAccount = urlParams.get('account');
 const currentAccount = window.StockerAuth.sessionStore.getItem('currentAccount');
 const permissions = window.StockerPermissions;
+const stockEngine = window.StockerStock;
+let stockQueue = null;
+let stockReferenceWarning = "";
 const accountId = () => window.StockerAuth.getCurrentSession().isAuthenticated ? window.StockerAuth.getCurrentSession().accountId : null;
 const COUCHDB_BASE_URL = window.StockerAuth.COUCHDB_BASE_URL;
 
@@ -28,6 +31,8 @@ if (urlAccount && urlAccount !== currentAccount) {
 // Configuration PouchDB
 const localDB = new PouchDB(window.StockerAuth.localDbName);
 let remoteDB = null;
+let dataLoadFlight = null;
+let dataLoadAgain = false;
 const STOCK_STATE_PREFIX = "stock_state::";
 let syncHandler = null;
 
@@ -92,6 +97,23 @@ function setupRemoteDB() {
   return remoteDB;
 }
 
+async function getStockEngineForWrite() {
+  const account=accountId();
+  if(!permissions.isStandardAccount(account)) return null;
+  if(!window.StockerAuth.isTest&&(navigator.onLine===false||!await window.StockerAuth.verifyOnlineSession(account)))return null;
+  return stockEngine.createEngine(window.StockerAuth.isTest?localDB:setupRemoteDB());
+}
+async function requireStockEngine() {
+  const engine=await getStockEngineForWrite();
+  if(!engine)throw Error('Connexion CouchDB requise pour modifier un stock confirmé.');
+  return engine;
+}
+async function refreshCommittedStock(results) {
+  if(window.StockerAuth.isTest)return;
+  const ids=[...new Set(results.flatMap(result=>[result.record._id,stockEngine.stateId(result.record.code_produit)]))];
+  try {await localDB.replicate.from(setupRemoteDB(),{doc_ids:ids});}
+  catch(error){console.warn('Journal confirmé à distance, cache local à actualiser.',error);}
+}
 async function handleSyncAuthError() {
   const restored = await window.StockerAuth.tryRestoreRemoteSession(window.StockerAuth.sessionStore.getItem("currentAccount"));
   if (!restored && navigator.onLine !== false) {
@@ -109,7 +131,7 @@ async function startSync() {
   await window.StockerAuth.tryRestoreRemoteSession(window.StockerAuth.sessionStore.getItem("currentAccount"));
 
   try {
-    await localDB.sync(setupRemoteDB());
+    await localDB.sync(setupRemoteDB(),{push:{filter:stockEngine.pushFilter}});
     updateSyncStatus("is-ok", "Synchronisation initiale terminee. Surveillance des changements active.");
     await loadData();
   } catch (error) {
@@ -130,7 +152,7 @@ async function startSync() {
     }
   }
 
-  syncHandler = localDB.sync(setupRemoteDB(), { live: true, retry: true })
+  syncHandler = localDB.sync(setupRemoteDB(), { live: true, retry: true, push:{filter:stockEngine.pushFilter} })
     .on("active", () => {
       updateSyncStatus("is-syncing", "Synchronisation en cours avec CouchDB...");
     })
@@ -250,6 +272,7 @@ function normalizeProductCode(code) {
 }
 
 function parseNonNegativeNumber(value, fallback = 0) {
+  if(value===null||value===undefined||value==="")return fallback;
   const number = Number(value);
   if (!Number.isFinite(number) || number < 0) return fallback;
   return number;
@@ -328,39 +351,6 @@ function setBobinesFilterVisibility(hidden) {
   });
 }
 
-async function upsertStockState(code, stockActuel, stockMin, stockMax) {
-  const originalCode = String(code || "").trim();
-  const normalizedCode = normalizeProductCode(code);
-  if (!normalizedCode) return;
-
-  const docId = getStockStateDocId(normalizedCode);
-
-  try {
-    const existingDoc = await localDB.get(docId);
-    await localDB.put({
-      ...existingDoc,
-      type: "stock_state",
-      code_produit: originalCode,
-      stock_actuel: stockActuel,
-      stock_min: stockMin,
-      stock_max: stockMax,
-      updated_at: new Date().toISOString()
-    });
-  } catch (error) {
-    if (error.status !== 404) throw error;
-
-    await localDB.put({
-      _id: docId,
-      type: "stock_state",
-      code_produit: originalCode,
-      stock_actuel: stockActuel,
-      stock_min: stockMin,
-      stock_max: stockMax,
-      updated_at: new Date().toISOString()
-    });
-  }
-}
-
 // Initialisation
 document.addEventListener("DOMContentLoaded", async () => {
   if (!(await ensureAuthenticatedSession()) || !checkAuth()) {
@@ -389,6 +379,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   const currentAccount = window.StockerAuth.sessionStore.getItem('currentAccount');
   const statsContainer = document.getElementById('statsContainer');
   const topProductsSection = document.getElementById('topProductsSection');
+  if (permissions.isStandardAccount(currentAccount)) {
+    stockQueue=window.StockerQueue.attach({localDbName:window.StockerAuth.localDbName,getAccount:accountId,
+      getEngine:getStockEngineForWrite,onCommitted:async results=>{await refreshCommittedStock(results);await loadData();},
+      onError:error=>{console.error('File de stock',error);updateSyncStatus('is-warning','File en attente : '+error.message);}});
+  }
 
   // Bobines : cacher CSV/mail standard, afficher bouton Excel
   if (currentAccount === 'BOB329') {
@@ -689,36 +684,55 @@ function resetFilters() {
 }
 
 async function loadData() {
-  try {
-    const result = await localDB.allDocs({ include_docs: true });
-    const docs = result.rows
-      .map(row => row.doc)
-      .filter(doc => !doc._id.startsWith('_design'));
-
-    stockStateByCode = new Map(
-      docs
-        .filter(doc => doc.type === 'stock_state')
-        .map((doc) => [normalizeProductCode(doc.code_produit || doc._id.replace(STOCK_STATE_PREFIX, "")), doc])
-    );
-
-    const account = window.StockerAuth.sessionStore.getItem('currentAccount');
-    stockCalculationDocs = docs.filter(doc => {
-      if (doc.type === 'stock_state') return false;
-      if (account === 'Admin') return true;
-      if (!account) return false;
-      const isBobine = doc.axe1 === 'BOB329' || doc.type === 'bobine';
-      return account === 'BOB329' ? isBobine : !isBobine;
-    });
-
-    allDocs = docs
-      .filter(doc => doc.type !== 'stock_state' && canViewAccountDocument(doc))
-      .sort((a, b) => new Date(b._id) - new Date(a._id));
-    
-    filterData();
-  } catch (error) {
-    console.error("Erreur lors du chargement:", error);
-    alert("Erreur lors du chargement des données");
-  }
+  if(dataLoadFlight){dataLoadAgain=true;return dataLoadFlight;}
+  dataLoadFlight=(async()=>{
+    do {
+      dataLoadAgain=false;
+      try {
+        let referenceStates=null;
+        stockReferenceWarning='';
+        if(!window.StockerAuth.isTest && permissions.isStandardAccount(accountId())){
+          try {
+            const db=setupRemoteDB();
+            if(navigator.onLine===false||window.StockerAuth.isOfflineSession())throw Error('Hors ligne');
+            const remote=await db.allDocs({startkey:stockEngine.STATE_PREFIX,endkey:stockEngine.STATE_PREFIX+'\ufff0',include_docs:true,conflicts:true});
+            referenceStates=remote.rows.map(row=>row.doc).filter(Boolean);
+            // Toute session officielle peut achever le journal d'une opération déjà
+            // validée par CouchDB, sans recalculer ni changer son compte opérateur.
+            const engine=stockEngine.createEngine(db);
+            for(let i=0;i<referenceStates.length;i++){
+              const state=referenceStates[i];
+              if(!state.pending_movement||state._conflicts?.length)continue;
+              try {
+                referenceStates[i]=await engine.settle(state.code_produit);
+                await refreshCommittedStock([{record:state.pending_movement}]);
+              }catch(error){stockReferenceWarning='Un journal distant reste à récupérer. Contactez Admin si le problème persiste.';console.warn(error);}
+            }
+          }catch(error){stockReferenceWarning='Stock affiché depuis le cache local : confirmation distante indisponible.';}
+        }
+        const result=await localDB.allDocs({include_docs:true,conflicts:true});
+        const docs=result.rows.map(row=>row.doc).filter(doc=>doc&&!doc._id.startsWith('_design'));
+        const states=referenceStates||docs.filter(stockEngine.isStockState);
+        stockStateByCode=new Map(states.map(doc=>[normalizeProductCode(doc.code_produit||doc._id.replace(STOCK_STATE_PREFIX,'')),doc]));
+        const conflicts=states.filter(doc=>doc._conflicts?.length).length;
+        if(conflicts)stockReferenceWarning+=' '+conflicts+' état(s) en conflit : modifications bloquées.';
+        const warning=document.getElementById('stockReferenceWarning');
+        if(warning){warning.textContent=stockReferenceWarning.trim();warning.hidden=!stockReferenceWarning.trim();}
+        const account=accountId();
+        stockCalculationDocs=docs.filter(doc=>{
+          if(stockEngine.isStockState(doc))return false;
+          if(account==='Admin')return true;
+          if(!account)return false;
+          const isBobine=doc.axe1==='BOB329'||doc.type==='bobine';
+          return account==='BOB329'?isBobine:!isBobine;
+        });
+        allDocs=docs.filter(doc=>!stockEngine.isStockState(doc)&&canViewAccountDocument(doc))
+          .sort((a,b)=>stockEngine.createdTime(b)-stockEngine.createdTime(a));
+        filterData();
+      }catch(error){console.error('Erreur chargement des données',error);updateSyncStatus('is-error','Erreur de chargement des données : '+error.message);}
+    }while(dataLoadAgain);
+  })().finally(()=>{dataLoadFlight=null;});
+  return dataLoadFlight;
 }
 
 function canViewAccountDocument(doc) {
@@ -754,7 +768,7 @@ function filterData() {
     
     // Filtre par date (uniquement si une date est spécifiée)
     if (dateFilterValue) {
-      const docDate = doc.date_sortie ? new Date(doc.date_sortie) : new Date(doc._id);
+      const docDate = getDocDate(doc);
       const filterDate = new Date(dateFilterValue + 'T00:00:00');
       
       if (!(docDate.getFullYear() === filterDate.getFullYear() &&
@@ -847,7 +861,7 @@ function renderTable() {
 
     row.innerHTML = `
       <td><input type="checkbox" class="row-checkbox" data-id="${escapeHtml(doc._id)}" ${isSelected ? 'checked' : ''}></td>
-      <td>${doc.date_sortie ? formatDateForDisplay(doc.date_sortie) : formatDateForDisplay(doc._id)}</td>
+      <td>${doc.date_sortie ? formatDateForDisplay(doc.date_sortie) : formatDateForDisplay(doc.created_at || doc._id)}</td>
       <td>${escapeHtml(doc.code_produit || '')}</td>
       ${hideBobinesColumns ? '' : `<td class="designation-cell" title="${escapeHtml(doc.designation || '')}">${escapeHtml(doc.designation || '')}</td>`}
       <td>${doc.type_mouvement === 'regularisation' ? 'Régul. ' + (Number(doc.ecart_stock) > 0 ? '+' : '') + Number(doc.ecart_stock || 0) : doc.type_mouvement === 'entree' ? '+' + Number(doc.quantite_receptionnee || 0) : escapeHtml(doc.quantité_consommee ?? doc.quantite_consommee ?? '')}</td>
@@ -877,12 +891,13 @@ function renderTable() {
 }
 
 function getDocDate(doc) {
-  const d = new Date(doc.date_sortie || doc._id);
+  const d = new Date(doc.date_sortie || doc.created_at || doc._id);
   return Number.isNaN(d.getTime()) ? new Date(0) : d;
 }
 
 function getNumericValue(...values) {
   for (const value of values) {
+    if(value===null||value===undefined||value==='')continue;
     const num = Number(value);
     if (Number.isFinite(num)) return num;
   }
@@ -968,22 +983,8 @@ function buildLatestStockByProduct(docs) {
 }
 
 function getStockStatus(stockActuel, stockMin, stockMax, quantiteConsommee) {
-  const stockApres = Math.max(0, stockActuel - quantiteConsommee);
-  const isMaxReached = stockMax > 0 && stockActuel >= stockMax;
-
-  if (stockApres === 0) {
-    return { shouldOrder: true };
-  }
-
-  if (isMaxReached) {
-    return { shouldOrder: false };
-  }
-
-  if (stockApres <= stockMin) {
-    return { shouldOrder: true };
-  }
-
-  return { shouldOrder: false };
+  const stockApres=Math.max(0,stockActuel-quantiteConsommee);
+  return {shouldOrder:stockApres===0||stockApres<=stockMin};
 }
 
 function shouldOrderFromStockValues(stockActuel, stockMin, stockMax, quantiteConsommee = 0) {
@@ -1345,10 +1346,19 @@ function getInputField(key, value, isBobine = false) {
 
 async function saveEditedDoc(docId) {
   try {
-    const doc = await localDB.get(docId);
+    let doc = await localDB.get(docId,{conflicts:true});
     if (!(await ensureAuthenticatedSession()) || !canModifyAccountDocument(doc) || doc.type === 'stock_state') {
       throw new Error('Modification interdite pour ce compte');
     }
+    let writeDB=localDB;
+    if(isTrackedMagasin(doc.magasin)&&!window.StockerAuth.isTest){
+      if(!await getStockEngineForWrite())throw Error('Connexion CouchDB requise pour modifier un mouvement confirmé.');
+      writeDB=setupRemoteDB();
+      const remoteDoc=await writeDB.get(docId,{conflicts:true});
+      if(remoteDoc._rev!==doc._rev)throw Error('Mouvement modifié : rechargez puis réessayez.');
+      doc=remoteDoc;
+    }
+    if(doc._conflicts?.length||!canModifyAccountDocument(doc))throw Error('Mouvement en conflit ou accès interdit.');
     const form = document.getElementById('editForm');
     const inputs = form.querySelectorAll('input, select, textarea');
     
@@ -1369,15 +1379,15 @@ async function saveEditedDoc(docId) {
       doc.photos = [];
     }
     
-    await localDB.put(doc);
-
+    await writeDB.put(doc);
+    if(writeDB!==localDB)try{await localDB.replicate.from(writeDB,{doc_ids:[docId]});}catch(error){console.warn(error);}
     alert('Modifications enregistrées avec succès');
 
     await loadData();
     return true;
   } catch (error) {
     console.error("Erreur lors de la mise à jour:", error);
-    alert("Erreur lors de la mise à jour");
+    alert(error.message || "Erreur lors de la mise à jour");
     return false;
   }
 }
@@ -1668,13 +1678,16 @@ async function sendFilteredOrderEmail() {
     try{
       await requireOnlineAdmin();
       const chosen=selected();if(!chosen.length||chosen.some(x=>!Number.isFinite(x.qty)||x.qty<=0))throw Error('Sélectionnez des quantités positives');
-      for(const x of chosen){const fresh=await localDB.get(x.state._id);if(fresh._rev!==x.state._rev)throw Error('Stock ou demande modifié : fermez et rechargez.');}
+      const engine=await requireStockEngine();
+      for(const x of chosen){const fresh=await engine.settle(x.item.code);if(!fresh||fresh._rev!==x.state._rev)throw Error('Stock ou demande modifié : fermez et rechargez.');}
       if(!confirm('Confirmer la demande pour '+chosen.length+' référence(s) ?'))return;
       await requireOnlineAdmin();
       const id=new Date().toISOString()+'-'+Math.random().toString(36).slice(2);
       if(!window.StockerAuth.isTest)await sendDocsToPurchasingEmail({docs:chosen.map(x=>({...x.item.latestDoc,photos:[],quantité_consommee:x.qty})),purpose:'replenishment',filename:'reapprovisionnement.csv',subject:'Demande de réapprovisionnement',bodyText:body()});
       const failures=[];
-      for(const x of chosen){try{await localDB.put({...x.state,demandes_achat:{...x.state.demandes_achat,[id]:{date:new Date().toISOString(),quantite:x.qty,recu:0,statut:'envoyee',compte:window.StockerAuth.sessionStore.getItem('currentAccount')}}});}catch(e){failures.push(x.item.code);}}
+      for(const x of chosen){try{
+        await engine.updateMetadata(x.item.code,null,state=>({...state.demandes_achat,[id]:state.demandes_achat?.[id]||{date:new Date().toISOString(),quantite:x.qty,recu:0,statut:'envoyee',compte:accountId()}}),true);
+      }catch(e){failures.push(x.item.code);}}
       panel.close();await loadData();
       alert(failures.length?'Envoi effectué mais suivi non enregistré pour : '+failures.join(', ')+' — ne pas renvoyer sans vérification.':window.StockerAuth.isTest?'Envoi simulé et demandes enregistrées localement.':'Demande envoyée et enregistrée.');
     }catch(e){alert(e.message);}finally{send.disabled=false;}
@@ -1790,7 +1803,7 @@ function showDetails(docId) {
       <h3 class="purchase-heading">Détails du mouvement</h3><div class="purchase-content">
       ${cancellation ? '<p>Annulé — correction de stock : ' + Number(cancellation.delta) + '</p>' : ''}
       <div class="detail-grid">
-        <div class="detail-item"><strong>Date:</strong> ${formatDateForDisplay(doc._id)}</div>
+        <div class="detail-item"><strong>Date:</strong> ${formatDateForDisplay(doc.created_at || doc._id)}</div>
         <div class="detail-item"><strong>Code Produit:</strong> ${escapeHtml(doc.code_produit || '-')}</div>
         <div class="detail-item"><strong>Désignation:</strong> ${escapeHtml(doc.designation || '-')}</div>
         <div class="detail-item"><strong>Quantité consommée:</strong> ${escapeHtml(doc.quantité_consommee ?? doc.quantite_consommee ?? '-')}</div>
@@ -2017,15 +2030,15 @@ function renderStockOverview() {
   const visible = allDocs.filter(doc => canViewAccountDocument(doc) && isTrackedMagasin(doc.magasin) && doc.type !== 'bobine' && doc.axe1 !== 'BOB329');
   const rows = buildLatestStockByProduct(visible).map(item => {
     const doc = item.latestDoc;
-    const state = item.stockActuel === 0 ? 'rupture' : item.stockActuel <= item.stockMin ? 'bas' : item.stockMax > 0 && item.stockActuel >= item.stockMax ? 'max' : 'ok';
+    const state = getStockStateForCode(item.code)?._conflicts?.length ? 'conflict' : item.stockActuel === 0 ? 'rupture' : item.stockActuel <= item.stockMin ? 'bas' : item.stockMax > 0 && item.stockActuel >= item.stockMax ? 'max' : 'ok';
     return {...item, doc, state};
   }).filter(item => (!magasin || String(item.doc.magasin).trim().toUpperCase() === magasin) &&
     (!search || [item.code, item.doc.designation].some(v => String(v || '').toLowerCase().includes(search))));
   document.getElementById('stockSummary').textContent = rows.length + ' références · ' + rows.filter(x => x.state === 'rupture').length + ' ruptures · ' + rows.filter(x => x.state === 'bas').length + ' stocks bas';
   const tbody = document.getElementById('stockOverviewRows');
   tbody.replaceChildren();
-  const labels = {rupture:'Rupture', bas:canPurchase()?'À commander':'Stock bas', max:'Max atteint', ok:'Correct'};
-  const priority = {rupture:0,bas:1,ok:2,max:3};
+  const labels = {conflict:'Conflit à traiter',rupture:'Rupture', bas:canPurchase()?'À commander':'Stock bas', max:'Max atteint', ok:'Correct'};
+  const priority = {conflict:-1,rupture:0,bas:1,ok:2,max:3};
   const shown = rows.filter(x => (!status || x.state === status) && (!canPurchase() || !reorderOnly || reorderProposal(x).needed)).sort((a,b) => priority[a.state]-priority[b.state] || a.code.localeCompare(b.code));
   for (const item of shown) {
     const tr = document.createElement('tr');
@@ -2053,7 +2066,7 @@ function renderStockOverview() {
     if (inventoryMode && canInventory()) {
       const td = tr.insertCell();
       const state = getStockStateForCode(item.code);
-      if (state && canInventory()) {
+      if (state && !state._conflicts?.length && !state.pending_movement && canInventory()) {
         const input = document.createElement('input');
         input.type = 'number'; input.min = '0'; input.step = 'any'; input.placeholder = 'À compter'; input.style.width = '90px';
         const draft = inventoryDrafts.get(item.code);
@@ -2148,33 +2161,21 @@ function getCancellation(doc) {
   return state?.annulations?.[doc._id] || null;
 }
 
-function cancellationDelta(doc) {
-  const type = doc.type_mouvement || 'sortie';
-  const qty = type === 'sortie' ? Number(doc.quantité_consommee ?? doc.quantite_consommee) : type === 'entree' ? -Number(doc.quantite_receptionnee) : type === 'regularisation' ? -Number(doc.ecart_stock) : NaN;
-  if (!Number.isFinite(qty) || qty === 0 || (type === 'sortie' && qty < 0) || (type === 'entree' && qty > 0)) throw new Error('Quantité historique non valide');
-  return qty;
-}
-
 async function cancelStockMovement(id) {
   try {
-    const doc = await localDB.get(id);
-    if (!(await ensureAuthenticatedSession()) || !permissions.canCancel(accountId(), doc) || !isTrackedMagasin(doc.magasin)) throw new Error('Annulation interdite : contactez le magasin ou un administrateur');
-    const account = accountId();
-    const state = await localDB.get(getStockStateDocId(doc.code_produit || doc.codeproduit));
-    if (state.annulations?.[id]) throw new Error('Mouvement déjà annulé');
-    if (doc.type_mouvement === 'regularisation') await requireOnlineAdmin();
-    const delta = cancellationDelta(doc);
-    const before = Number(state.stock_actuel);
-    const after = before + delta;
-    if (!Number.isFinite(before) || before < 0 || after < 0) throw new Error('Annulation impossible : stock insuffisant ou invalide');
-    const reason = prompt('Motif obligatoire de l’annulation :');
-    if (!reason || !reason.trim()) return;
-    if (!confirm('Annuler ce mouvement ? Stock : ' + before + ' → ' + after)) return;
-    if (doc.type_mouvement === 'regularisation') await requireOnlineAdmin();
-    await localDB.put({...state, stock_actuel:after, updated_at:new Date().toISOString(), annulations:{...state.annulations,[id]:{delta,stock_avant:before,stock_apres:after,motif:reason.trim(),compte:account,date:new Date().toISOString()}}});
+    if(!(await ensureAuthenticatedSession()))throw Error('Session expirée.');
+    const account=accountId();
+    const engine=await requireStockEngine();
+    const plan=await engine.prepareCancellation(id);
+    if(!permissions.canCancel(account,plan.doc)||!isTrackedMagasin(plan.doc.magasin))throw Error('Annulation interdite : contactez le magasin ou Admin.');
+    const reason=prompt('Motif obligatoire de l’annulation :');
+    if(!reason||!reason.trim())return;
+    if(!confirm('Annuler ce mouvement ? Stock : '+plan.before+' → '+plan.after))return;
+    if(accountId()!==account||!await getStockEngineForWrite())throw Error('Session expirée.');
+    await engine.commitCancellation(plan,reason,account);
     await loadData();
-    alert('Mouvement annulé. Stock corrigé.');
-  } catch(error) { alert(error.message || 'Annulation impossible'); }
+    alert('Mouvement annulé. Stock corrigé sur la base de référence.');
+  }catch(error){alert(error.status===409?'Le stock a changé : rechargez et confirmez de nouveau.':error.message||'Annulation impossible');}
 }
 
 let inventoryMode = false;
@@ -2185,26 +2186,26 @@ function canInventory() {
 function canPurchase() {
   return permissions.canPurchase(accountId());
 }
-async function validateInventory(item, draft) {
-  if (!canInventory() || !canViewAccountDocument(item.doc) || !isTrackedMagasin(item.doc.magasin)) throw new Error('Inventaire interdit');
+async function validateInventory(item,draft) {
+  if(!canInventory()||!canViewAccountDocument(item.doc)||!isTrackedMagasin(item.doc.magasin))throw Error('Inventaire interdit.');
   await requireOnlineAdmin();
-  const physical = Number(draft.raw);
-  if (!draft.raw.trim() || !Number.isFinite(physical) || physical < 0) throw new Error('Quantité invalide');
-  const state = await localDB.get(getStockStateDocId(item.code));
-  if (state._rev !== draft.rev) throw new Error('Stock modifié depuis le comptage. Rechargez et recomptez.');
-  const before = Number(state.stock_actuel);
-  if (!Number.isFinite(before) || before < 0) throw new Error('Stock invalide');
-  const reason = prompt('Motif ou référence de l’inventaire :','Inventaire physique');
-  if (!reason || !reason.trim()) throw new Error('Validation abandonnée');
-  if (!confirm('Valider le comptage : '+before+' → '+physical+' ?')) throw new Error('Validation abandonnée');
-  const date = new Date().toISOString();
-  const id = date + '-' + Math.random().toString(36).slice(2);
+  const physical=Number(draft.raw);
+  if(!draft.raw.trim()||!Number.isFinite(physical)||physical<0)throw Error('Quantité invalide.');
+  const engine=await requireStockEngine();
+  const state=await engine.settle(item.code);
+  if(!state||state._rev!==draft.rev)throw Error('Stock modifié depuis le comptage : rechargez et recomptez.');
+  const before=Number(state.stock_actuel);
+  if(!Number.isFinite(before)||before<0)throw Error('Stock invalide.');
+  const reason=prompt('Motif ou référence de l’inventaire :','Inventaire physique');
+  if(!reason||!reason.trim())throw Error('Validation abandonnée.');
+  if(!confirm('Valider le comptage : '+before+' → '+physical+' ?'))throw Error('Validation abandonnée.');
   await requireOnlineAdmin();
-  await localDB.put({...state,stock_actuel:physical,updated_at:date,inventaires:{...state.inventaires,[id]:{date,stock_avant:before,stock_apres:physical,ecart:physical-before,motif:reason.trim(),compte:window.StockerAuth.sessionStore.getItem('currentAccount')}}});
+  await engine.inventory(item.code,draft.rev,physical,reason,accountId());
 }
 
 let reorderOnly = false;
 function reorderProposal(item) {
+  if(getStockStateForCode(item.code)?._conflicts?.length||getStockStateForCode(item.code)?.pending_movement)return {needed:false,qty:null,invalid:true};
   const {stockActuel:a,stockMin:min,stockMax:max} = item;
   if (![a,min,max].every(Number.isFinite) || a<0 || min<0 || max<0 || (max>0 && max<min)) return {needed:true,qty:null,invalid:true};
   const pending = pendingOrderQuantity(getStockStateForCode(item.code));
@@ -2256,11 +2257,13 @@ async function updatePurchaseTracking(item,id,action){
   try{
     if(!canPurchase()||!canViewAccountDocument(item.doc))throw Error('Accès interdit');
     await requireOnlineAdmin();
-    const state=await localDB.get(getStockStateDocId(item.code));
+    const engine=await requireStockEngine();
+    const state=await engine.settle(item.code);
+    if(!state)throw Error('État de stock introuvable.');
     const o=state.demandes_achat?.[id];if(!o||o.statut==='annulee'||o.recu>=o.quantite)throw Error('Demande clôturée');
     const next={...o};
     if(action==='reception'){
-      const candidates=allDocs.filter(d=>canViewAccountDocument(d)&&normalizeProductCode(d.code_produit||d.codeproduit)===item.code&&d.type_mouvement==='entree'&&!getCancellation(d)&&new Date(d._id)>=new Date(o.date));
+      const candidates=allDocs.filter(d=>canViewAccountDocument(d)&&normalizeProductCode(d.code_produit||d.codeproduit)===item.code&&d.type_mouvement==='entree'&&!state.annulations?.[d._id]&&stockEngine.createdTime(d)>=Date.parse(o.date));
       const used=new Set(Object.values(state.demandes_achat).flatMap(x=>x.entrees||[]));
       const available=candidates.filter(d=>!used.has(d._id));
       if(!available.length)throw Error('Enregistrez d’abord une entrée de ce produit dans le formulaire principal.');
@@ -2271,7 +2274,7 @@ async function updatePurchaseTracking(item,id,action){
       next.recu=(o.recu||0)+qty;next.entrees=[...(o.entrees||[]),entry._id];next.statut=next.recu===next.quantite?'receptionnee':'commandee';
     }else{if(!confirm(action==='annulee'?'Annuler le reste de la demande ?':'Confirmer la commande fournisseur ?'))return;next.statut=action;}
     await requireOnlineAdmin();
-    await localDB.put({...state,demandes_achat:{...state.demandes_achat,[id]:next}});await loadData();renderStockOverview();
+    await engine.updateMetadata(item.code,state._rev,fresh=>({...fresh.demandes_achat,[id]:next}));await loadData();renderStockOverview();
   }catch(e){alert(e.message);}
 }
 

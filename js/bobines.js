@@ -52,7 +52,7 @@ function startSync() {
   if (window.StockerAuth.isTest) return;
   if (syncHandler) return;
 
-  syncHandler = localDB.sync(setupRemoteDB(), { live: true, retry: true })
+  syncHandler = localDB.sync(setupRemoteDB(), { live: true, retry: true, push:{filter:window.StockerStock.pushFilter} })
     .on("error", async (error) => {
       console.error("Erreur de synchronisation :", error);
       if (error && (error.status === 401 || error.name === "unauthorized")) {

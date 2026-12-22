@@ -882,3 +882,12 @@ header h1 {
 }
 
 
+
+
+/* Saisies conservées localement, à ne pas confondre avec un stock validé. */
+.stock-queue-panel { margin: 14px 0; padding: 14px; border: 1px solid #d6a86a; border-radius: 9px; background: #fff7e8; color: #5e3b0f; }
+.stock-queue-panel[hidden] { display: none !important; }
+.stock-queue-panel h2 { font-size: 1.05rem; margin: 0 0 7px; }
+.stock-queue-panel p { margin: 6px 0; }
+.stock-queue-panel li { margin: 7px 0; overflow-wrap: anywhere; }
+.stock-queue-panel button { margin: 5px 0; padding: 9px 12px; min-height: 40px; border-radius: 5px; cursor: pointer; }

@@ -5,6 +5,8 @@ let qrReader = null;
 let isSubmitting = false;
 let currentAccount = null;
 const permissions = window.StockerPermissions;
+const stockEngine = window.StockerStock;
+let stockQueue = null;
 const STOCK_STATE_PREFIX = "stock_state::";
 const COUCHDB_BASE_URL = window.StockerAuth.COUCHDB_BASE_URL;
 const COUCHDB_DB_URL = `${COUCHDB_BASE_URL}/stocks`;
@@ -34,42 +36,18 @@ function hideSubmitStatus() {
   statusText.textContent = "";
 }
 
-async function confirmRemoteSync(docId, expectedRev, successMessage) {
-  if (window.StockerAuth.isTest) { updateSubmitStatus('is-ok', 'Enregistré localement (test)'); return; }
-  if (typeof navigator !== "undefined" && navigator.onLine === false) {
-    updateSubmitStatus("is-warning", "Enregistrement effectue. Synchronisation avec la base distante en attente de connexion.");
-    return;
-  }
-
-  await window.StockerAuth.tryRestoreRemoteSession(window.StockerAuth.sessionStore.getItem("currentAccount"));
-
-  updateSubmitStatus("is-syncing", "Enregistrement effectue. Verification de la synchronisation avec la base distante en cours...");
-
-  const db = setupRemoteDB();
-  const attempts = 8;
-
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    try {
-      const remoteDoc = await db.get(docId);
-      if (!expectedRev || remoteDoc._rev === expectedRev) {
-        updateSubmitStatus("is-ok", successMessage);
-        return;
-      }
-    } catch (error) {
-      if (error.status === 401 || error.name === "unauthorized") {
-        const restored = await window.StockerAuth.tryRestoreRemoteSession(window.StockerAuth.sessionStore.getItem("currentAccount"));
-        if (!restored) {
-          break;
-        }
-      } else if (error.status !== 404) {
-        console.warn("Verification de synchronisation distante impossible :", error);
-      }
-    }
-
-    await new Promise((resolve) => window.setTimeout(resolve, 1500));
-  }
-
-  updateSubmitStatus("is-warning", "Enregistrement effectue, mais la confirmation de synchronisation distante prend plus de temps que prevu.");
+// CouchDB est la référence en production ; PouchDB est la référence en test.
+async function getStockEngineForWrite() {
+  const account=window.StockerAuth.getCurrentSession().accountId;
+  if (!permissions.isStandardAccount(account) || account!==currentAccount) return null;
+  if (!window.StockerAuth.isTest && (navigator.onLine===false || !await window.StockerAuth.verifyOnlineSession(account))) return null;
+  return stockEngine.createEngine(window.StockerAuth.isTest ? localDB : setupRemoteDB());
+}
+async function refreshCommittedStock(results) {
+  if (window.StockerAuth.isTest) return;
+  const ids=[...new Set(results.flatMap(result=>[result.record._id,stockEngine.stateId(result.record.code_produit)]))];
+  try {await localDB.replicate.from(setupRemoteDB(),{doc_ids:ids});}
+  catch(error){console.warn('Le stock est confirmé sur CouchDB, mais le cache local reste à actualiser.',error);}
 }
 
 function clearClientSession() {
@@ -107,7 +85,7 @@ function startSync() {
   if (window.StockerAuth.isTest) return;
   if (syncHandler) return;
 
-  syncHandler = localDB.sync(setupRemoteDB(), { live: true, retry: true })
+  syncHandler = localDB.sync(setupRemoteDB(), { live: true, retry: true, push:{filter:stockEngine.pushFilter} })
     .on("error", async (error) => {
       console.error("Erreur de synchronisation :", error);
       if (error && (error.status === 401 || error.name === "unauthorized")) {
@@ -180,19 +158,19 @@ function getStockStatus(stockActuel, stockMin, stockMax, quantiteConsommee) {
     };
   }
 
-  if (isMaxReached) {
-    return {
-      alertClass: "is-max",
-      shouldOrder: false,
-      message: "Stock maximum atteint."
-    };
-  }
-
   if (stockApres <= stockMin) {
     return {
       alertClass: "is-critical",
       shouldOrder: true,
       message: `Stock bas: seuil minimum atteint (${stockApres} <= ${stockMin}).`
+    };
+  }
+
+  if (isMaxReached) {
+    return {
+      alertClass: "is-max",
+      shouldOrder: false,
+      message: "Stock maximum atteint."
     };
   }
 
@@ -216,7 +194,7 @@ function updateStockAlert(status) {
   if (!alertBox) return;
 
   alertBox.className = `stock-alert ${status.alertClass}`;
-  alertBox.textContent = status.message;
+  alertBox.textContent = "Estimation avant validation : " + status.message;
 }
 
 function updateCommanderFieldFromStock() {
@@ -235,6 +213,7 @@ let stockLoadSequence = 0;
 let loadedStockCode = '';
 let existingStock = false;
 let loadedThresholds = null;
+let loadedSnapshot = null;
 
 function refreshStockLock() {
   const correction = document.getElementById('type_mouvement').value === 'regularisation';
@@ -244,8 +223,19 @@ function refreshStockLock() {
 }
 
 async function readExistingStock(code) {
+  if (!window.StockerAuth.isTest && navigator.onLine!==false && !window.StockerAuth.isOfflineSession()) {
+    try {
+      const current=await stockEngine.createEngine(setupRemoteDB()).readState(code);
+      if(current)return current;
+    } catch(error) {
+      if(error.blocked)throw error;
+      console.warn('Lecture distante indisponible : cache local.',error);
+    }
+  }
   try {
-    return await localDB.get(getStockStateDocId(code));
+    const cached=await localDB.get(getStockStateDocId(code),{conflicts:true});
+    if(cached._conflicts?.length) throw Error('Conflit de stock local : contactez Admin.');
+    return cached;
   } catch (error) {
     if (error.status !== 404) throw error;
   }
@@ -259,6 +249,7 @@ async function loadStockStateForCode(code, excelRow = null) {
   const normalizedCode = normalizeProductCode(code);
   loadedStockCode = '';
   loadedThresholds = null;
+  loadedSnapshot = null;
   existingStock = true;
   refreshStockLock();
   const fallback = {
@@ -277,49 +268,13 @@ async function loadStockStateForCode(code, excelRow = null) {
       stockMax: parseNonNegativeNumber(state.stock_max, fallback.stockMax)
     } : fallback;
     loadedThresholds = {stockMin: values.stockMin, stockMax: values.stockMax};
+    loadedSnapshot={before:values.stockActuel,min:values.stockMin,max:values.stockMax,
+      rev:state?.type==='stock_state'?state._rev:null,sequence:state?.type==='stock_state'?(state.stock_event_seq??null):null};
     setStockFields(values);
     refreshStockLock();
   } catch (error) {
     console.error('Erreur lecture du stock', error);
-    if (seq === stockLoadSequence) { loadedStockCode = ''; refreshStockLock(); }
-  }
-}
-
-async function upsertStockState(code, stockActuel, stockMin, stockMax) {
-  const originalCode = String(code || "").trim();
-  const normalizedCode = normalizeProductCode(code);
-  if (!normalizedCode) return;
-
-  const docId = getStockStateDocId(normalizedCode);
-
-  try {
-    const existingDoc = await localDB.get(docId);
-    // Un mouvement d'un service ne doit jamais écraser des seuils modifiés entre deux lectures.
-    if (!permissions.canEditThresholds(currentAccount)) {
-      stockMin = parseNonNegativeNumber(existingDoc.stock_min, stockMin);
-      stockMax = parseNonNegativeNumber(existingDoc.stock_max, stockMax);
-    }
-    await localDB.put({
-      ...existingDoc,
-      type: "stock_state",
-      code_produit: originalCode,
-      stock_actuel: stockActuel,
-      stock_min: stockMin,
-      stock_max: stockMax,
-      updated_at: new Date().toISOString()
-    });
-  } catch (error) {
-    if (error.status !== 404) throw error;
-
-    await localDB.put({
-      _id: docId,
-      type: "stock_state",
-      code_produit: originalCode,
-      stock_actuel: stockActuel,
-      stock_min: stockMin,
-      stock_max: stockMax,
-      updated_at: new Date().toISOString()
-    });
+    if (seq === stockLoadSequence) { loadedStockCode = ''; loadedSnapshot=null; refreshStockLock(); updateSubmitStatus('is-error',error.message||'Lecture du stock impossible.'); }
   }
 }
 
@@ -388,6 +343,12 @@ window.addEventListener("DOMContentLoaded", async () => {
     return;
   }
   if (!window.StockerAuth.isTest) { setupRemoteDB(); startSync(); }
+  stockQueue=window.StockerQueue.attach({localDbName:window.StockerAuth.localDbName,
+    getAccount:()=>window.StockerAuth.getCurrentSession().isAuthenticated?window.StockerAuth.getCurrentSession().accountId:null,
+    getEngine:getStockEngineForWrite,onCommitted:async results=>{
+      await refreshCommittedStock(results);
+      updateSubmitStatus('is-ok',results.length+' mouvement(s) confirmé(s) dans le stock de référence'+(window.StockerAuth.isTest?' (test).':'.'));
+    },onError:error=>{console.error('File de stock',error);updateSubmitStatus('is-warning','File en attente : '+error.message);}});
   const movement = document.getElementById('type_mouvement');
   const allowed = true;
   const orderEnabled = permissions.canPurchase(currentAccount);
@@ -696,175 +657,72 @@ document.getElementById("galleryInput").addEventListener("change", (e) => handle
 document.getElementById("takePhotoBtn").addEventListener("click", () => document.getElementById("cameraInput").click());
 document.getElementById("chooseGalleryBtn").addEventListener("click", () => document.getElementById("galleryInput").click());
 
-// Soumission du formulaire
+// Soumission : d'abord conservation locale durable, puis validation sur la base de référence.
 document.getElementById("stockForm").addEventListener("submit", async (e) => {
   e.preventDefault();
-  
-  if (!permissions.isStandardAccount(currentAccount) || window.StockerAuth.getCurrentSession().accountId !== currentAccount || !window.StockerAuth.getCurrentSession().isAuthenticated) {
-    alert("Veuillez vous authentifier avant de soumettre le formulaire");
-    window.location.href = 'login.html';
-    return;
-  }
-  
   if (isSubmitting) return;
   isSubmitting = true;
-
   stopQRScanner();
-
-  const form = new FormData(e.target);
-  const codeProduit = String(form.get("code_produit") || "").trim();
-  const normalizedCodeProduit = normalizeProductCode(codeProduit);
-  const quantiteConsommee = parseNonNegativeNumber(form.get("quantité_consommee"));
-  const stockActuel = parseNonNegativeNumber(form.get("stock_actuel"));
-  let stockMin = parseNonNegativeNumber(form.get("stock_min"));
-  let stockMax = parseNonNegativeNumber(form.get("stock_max"));
-
-  if (!normalizedCodeProduit) {
-    alert("Veuillez renseigner un code produit.");
-    isSubmitting = false;
-    restoreSelectedScanMode();
-    return;
-  }
-
+  let queued = false;
   try {
-    if (loadedStockCode !== normalizedCodeProduit || !loadedThresholds) throw new Error('Stock non chargé');
-    if (!(await ensureAuthenticatedSession()) || window.StockerAuth.getCurrentSession().accountId !== currentAccount) throw new Error('Session expirée : reconnectez-vous.');
-    const latest = await readExistingStock(normalizedCodeProduit);
-    if (latest && Number(latest.stock_actuel ?? latest.stock_apres) !== stockActuel) {
-      await loadStockStateForCode(codeProduit);
-      throw new Error('Le stock a changé. Vérifiez la nouvelle valeur avant de recommencer.');
+    if (!stockQueue || !permissions.isStandardAccount(currentAccount) || !(await ensureAuthenticatedSession()) ||
+        window.StockerAuth.getCurrentSession().accountId!==currentAccount) throw Error('Veuillez vous authentifier.');
+    const form=new FormData(e.target);
+    const codeProduit=String(form.get('code_produit')||'').trim();
+    const normalizedCode=normalizeProductCode(codeProduit);
+    if (!normalizedCode || loadedStockCode!==normalizedCode || !loadedSnapshot) throw Error('Chargez le stock du produit avant de saisir le mouvement.');
+    const expected={...loadedSnapshot};
+    const raw=String(form.get('quantité_consommee')??'').trim();
+    const quantity=Number(raw);
+    const type=String(form.get('type_mouvement')||'');
+    if (!['sortie','entree','regularisation'].includes(type)) throw Error('Type de mouvement invalide.');
+    if (!raw || !Number.isFinite(quantity) || quantity<0 || (type!=='regularisation' && quantity<=0)) throw Error('Quantité invalide.');
+    const readNumber=(name)=>{const value=String(form.get(name)??'').trim();const n=Number(value);if(!value||!Number.isFinite(n)||n<0)throw Error('Valeur de stock invalide.');return n;};
+    const stockActuel=readNumber('stock_actuel');
+    const stockMin=readNumber('stock_min');
+    const stockMax=readNumber('stock_max');
+    const changeThresholds=stockMin!==expected.min||stockMax!==expected.max;
+    if(existingStock&&stockActuel!==expected.before) throw Error('Le stock actuel est calculé : rechargez le produit.');
+    if(stockMin>stockMax)throw Error('Le stock minimum ne peut pas dépasser le maximum.');
+    if(changeThresholds&&(!permissions.canEditThresholds(currentAccount)||!await window.StockerAuth.verifyOnlineSession(currentAccount)))throw Error('Modification des seuils réservée à Admin connecté en ligne.');
+    const regularisation=type==='regularisation';
+    const reason=String(form.get('remarques')||'').trim();
+    if(regularisation){
+      if(!expected.rev||changeThresholds||!reason||quantity===stockActuel)throw Error('La régularisation nécessite un état de stock, un comptage différent et un motif.');
+      if(!confirm('Confirmer le comptage physique de '+stockActuel+' à '+quantity+' ? Il sera refusé si le stock a changé avant validation.'))return;
     }
-    const originalMin = parseNonNegativeNumber(latest?.stock_min, loadedThresholds.stockMin);
-    const originalMax = parseNonNegativeNumber(latest?.stock_max, loadedThresholds.stockMax);
-    const changesThresholds = stockMin !== originalMin || stockMax !== originalMax;
-    if (changesThresholds && (!permissions.canEditThresholds(currentAccount) || !(await window.StockerAuth.verifyOnlineSession(currentAccount)))) {
-      setStockFields({stockActuel, stockMin: originalMin, stockMax: originalMax});
-      throw new Error('La modification des seuils est réservée au compte Admin connecté en ligne.');
+    const destination=permissions.canChooseService(currentAccount)?String(form.get('axe1')||''):currentAccount;
+    if(!permissions.canSelectDestination(currentAccount,destination))throw Error('Service destinataire invalide.');
+    const previewAfter=regularisation?quantity:stockActuel+(type==='entree'?quantity:-quantity);
+    if(type==='sortie'&&previewAfter<0)throw Error('Quantité supérieure au stock affiché. Rechargez le produit.');
+    const manualOrder=permissions.canPurchase(currentAccount)&&form.get('a_commander')==='Oui'&&previewAfter>stockMin;
+    if(manualOrder&&!await window.StockerAuth.verifyOnlineSession(currentAccount))throw Error('Demande manuelle réservée à Admin connecté en ligne.');
+    const id=stockEngine.newId();
+    const record={_id:id,photos:[]};
+    form.forEach((value,key)=>{if(!key.startsWith('_'))record[key]=key==='date_sortie'?new Date(value).toISOString():value;});
+    Object.assign(record,{_id:id,axe1:destination,axe2:'SUP=SEMPQRLER',compte_operateur:currentAccount,code_produit:codeProduit,type_mouvement:type,stock_min:stockMin,stock_max:stockMax});
+    if(type!=='entree')for(const key of ['fournisseur','numero_commande','numero_bl'])delete record[key];
+    for(const file of imageFiles) {
+      const encoded=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error('Photo illisible.'));reader.readAsDataURL(file);});
+      record.photos.push(encoded);
     }
-    if (!permissions.canEditThresholds(currentAccount)) { stockMin = originalMin; stockMax = originalMax; }
-    if (normalizeProductCode(document.getElementById('code_produit').value) !== normalizedCodeProduit) throw new Error('Produit modifié pendant la vérification');
-  } catch (error) {
-    alert(error.message || 'Impossible de vérifier le stock.');
-    isSubmitting = false; restoreSelectedScanMode(); return;
-  }
-
-  if (!currentAccount) {
-    alert('Mouvement non autorisé : compte non connecté.');
-    isSubmitting = false; restoreSelectedScanMode(); return;
-  }
-  const regularisation = form.get('type_mouvement') === 'regularisation';
-  if (regularisation) {
-    const raw = String(form.get('quantité_consommee') ?? '').trim();
-    const reason = String(form.get('remarques') || '').trim();
-    let state;
-    try { state = await localDB.get(getStockStateDocId(normalizedCodeProduit)); } catch (err) {
-      alert('Régularisation impossible : aucun état de stock disponible ou erreur de lecture.');
-      isSubmitting = false; restoreSelectedScanMode(); return;
-    }
-    if (!raw || !Number.isFinite(Number(raw)) || Number(raw) < 0 || !reason || Number(state.stock_actuel) !== stockActuel || Number(state.stock_min) !== stockMin || Number(state.stock_max) !== stockMax || quantiteConsommee === stockActuel) {
-      alert('Vérifiez le stock actuel, saisissez un stock physique différent et indiquez le motif dans les remarques. Rechargez le produit si le stock a changé.');
-      isSubmitting = false; restoreSelectedScanMode(); return;
-    }
-    if (!confirm('Confirmer la régularisation de ' + stockActuel + ' à ' + quantiteConsommee + ' ?')) {
-      isSubmitting = false; restoreSelectedScanMode(); return;
-    }
-  }
-  if (!regularisation && (!quantiteConsommee || quantiteConsommee <= 0)) {
-    alert("La quantité déstockée doit être supérieure à 0.");
-    isSubmitting = false;
-    restoreSelectedScanMode();
-    return;
-  }
-
-  if (stockMin > stockMax) {
-    alert("Le stock minimum ne peut pas être supérieur au stock maximum.");
-    isSubmitting = false;
-    restoreSelectedScanMode();
-    return;
-  }
-
-  const entree = form.get('type_mouvement') === 'entree';
-  if (!regularisation && !entree && quantiteConsommee > stockActuel) {
-    alert("Déstockage impossible : la quantité dépasse le stock actuel.");
-    isSubmitting = false;
-    restoreSelectedScanMode();
-    return;
-  }
-
-  const stockApres = regularisation ? quantiteConsommee : stockActuel + (entree ? quantiteConsommee : -quantiteConsommee);
-  const status = getStockStatus(stockApres, stockMin, stockMax, 0);
-  const record = { 
-    _id: new Date().toISOString(), 
-    photos: [],
-    axe1: currentAccount
-  };
-
-  form.forEach((val, key) => {
-    if (key === "date_sortie") {
-      record[key] = new Date(val).toISOString();
-    } else {
-      record[key] = val;
-    }
-  });
-
-  const destination = canChooseService() ? String(form.get('axe1')||'') : currentAccount;
-  if (!permissions.canSelectDestination(currentAccount, destination)) {
-    alert('Service destinataire invalide'); isSubmitting=false; restoreSelectedScanMode(); return;
-  }
-  record.axe1=destination;
-  record.axe2='SUP=SEMPQRLER';
-  record.compte_operateur=currentAccount;
-  record.code_produit = codeProduit;
-  record.type_mouvement = regularisation ? 'regularisation' : entree ? 'entree' : 'sortie';
-  record.quantité_consommee = entree || regularisation ? 0 : quantiteConsommee;
-  if (regularisation) record.ecart_stock = stockApres - stockActuel;
-  if (entree) record.quantite_receptionnee = quantiteConsommee;
-  else for (const key of ['fournisseur','numero_commande','numero_bl']) delete record[key];
-  record.stock_avant = stockActuel;
-  record.stock_apres = stockApres;
-  record.stock_actuel = stockApres;
-  record.stock_min = stockMin;
-  record.stock_max = stockMax;
-  // Les mouvements ordinaires continuent à alimenter le calcul automatique.
-  // Seul Admin peut forcer une demande manuelle.
-  const manualOrder = !status.shouldOrder && permissions.canPurchase(currentAccount) && form.get("a_commander") === "Oui";
-  if (manualOrder && !(await window.StockerAuth.verifyOnlineSession(currentAccount))) {
-    alert("Une demande manuelle nécessite la connexion Admin en ligne.");
-    isSubmitting = false; restoreSelectedScanMode(); return;
-  }
-  record.a_commander = status.shouldOrder || manualOrder ? "Oui" : "Non";
-
-  if (imageFiles.length > 0) {
-    for (const file of imageFiles) {
-      const base64 = await new Promise((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.readAsDataURL(file);
-      });
-      record.photos.push(base64);
-    }
-  }
-
-  try {
-    const saveResult = await localDB.put(record);
-    await upsertStockState(codeProduit, stockApres, stockMin, stockMax);
-    alert("Stock enregistre !");
-
-    const postLoginMessage = window.StockerAuth.sessionStore.getItem("postLoginMessage");
-    if (postLoginMessage) {
-      updateSubmitStatus("is-warning", postLoginMessage);
-      window.StockerAuth.sessionStore.removeItem("postLoginMessage");
-    } else {
-      updateSubmitStatus("is-pending", "Stock enregistre. Synchronisation avec la base distante en cours...");
-    }
-
-    await confirmRemoteSync(record._id, saveResult.rev, "Stock enregistre et synchronise avec la base distante.");
+    if (normalizeProductCode(document.getElementById('code_produit').value)!==normalizedCode ||
+        window.StockerAuth.getCurrentSession().accountId!==currentAccount) throw Error('Produit ou compte modifié pendant la saisie.');
+    await stockQueue.queue.enqueue({id,record,quantity,expected,initial:{before:stockActuel,min:expected.min,max:expected.max},changeThresholds,manualOrder});
+    queued=true;
     resetForm();
-  } catch (err) {
-    console.error("Erreur sauvegarde :", err);
-    updateSubmitStatus("is-error", "Erreur lors de l'enregistrement du stock.");
+    updateSubmitStatus('is-warning','Saisie conservée sur cet appareil. Validation du stock en attente : ne pas ressaisir.');
+    const results=await stockQueue.flush();
+    if(!results.some(result=>result.record._id===id)) {
+      const item=(await stockQueue.queue.list()).find(doc=>doc._id===id);
+      if(item)updateSubmitStatus('is-warning',item.status==='blocked'?'Saisie à contrôler : '+item.error:'Saisie en attente de validation distante. Ne pas ressaisir.');
+    }
+  } catch(error) {
+    console.error('Erreur mouvement',error);
+    updateSubmitStatus(queued?'is-warning':'is-error',queued?'Saisie déjà conservée, confirmation en attente : ne pas ressaisir.':error.message||'Saisie non enregistrée.');
+    if(!queued)alert(error.message||'Saisie non enregistrée.');
   } finally {
-    isSubmitting = false;
+    isSubmitting=false;
     restoreSelectedScanMode();
   }
 });
@@ -879,6 +737,7 @@ function resetForm() {
   ++stockLoadSequence;
   loadedStockCode = "";
   loadedThresholds = null;
+  loadedSnapshot = null;
   existingStock = false;
   refreshStockLock();
   document.getElementById("designation").value = "";

@@ -1,4 +1,4 @@
-const CACHE_NAME = "stocker-cache-v4";
+const CACHE_NAME = "stocker-cache-v5";
 const APP_SHELL = [
   "/stocker/",
   "/stocker/index.html",
@@ -13,6 +13,8 @@ const APP_SHELL = [
   "/stocker/js/login.js",
   "/stocker/js/auth.js",
   "/stocker/js/permissions.js",
+  "/stocker/js/stock-engine.js",
+  "/stocker/js/stock-queue.js",
   "/stocker/js/admin.js",
   "/stocker/js/bobines.js",
   "/stocker/js/gmail.js",
