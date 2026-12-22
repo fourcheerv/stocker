@@ -1,4 +1,4 @@
-const CACHE_NAME = "stocker-cache-v3";
+const CACHE_NAME = "stocker-cache-v4";
 const APP_SHELL = [
   "/stocker/",
   "/stocker/index.html",
@@ -12,6 +12,7 @@ const APP_SHELL = [
   "/stocker/js/app.js",
   "/stocker/js/login.js",
   "/stocker/js/auth.js",
+  "/stocker/js/permissions.js",
   "/stocker/js/admin.js",
   "/stocker/js/bobines.js",
   "/stocker/js/gmail.js",
@@ -91,3 +92,4 @@ self.addEventListener("fetch", (event) => {
     })
   );
 });
+

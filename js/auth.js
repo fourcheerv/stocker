@@ -21,52 +21,19 @@ const StockerAuth = (() => {
     "lastAuthAt"
   ];
 
-  function encodePassword(password) {
-    return btoa(unescape(encodeURIComponent(password)));
-  }
-
-  function decodePassword(encodedPassword) {
-    return decodeURIComponent(escape(atob(encodedPassword)));
-  }
-
-  function readAuthCache() {
-    try {
-      return JSON.parse(localStorage.getItem(AUTH_CACHE_KEY) || "{}");
-    } catch (error) {
-      console.warn("Impossible de lire le cache d'authentification local :", error);
-      return {};
+  // Ne jamais conserver les mots de passe dans le navigateur.
+  // Le cache historique est supprimé uniquement dans la version de production.
+  if (!isTest) {
+    try { localStorage.removeItem(AUTH_CACHE_KEY); } catch (error) {
+      console.warn("Impossible de supprimer l’ancien cache d’authentification :", error);
     }
   }
+  const OFFLINE_SESSION_MAX_AGE = 8 * 60 * 60 * 1000;
 
-  function writeAuthCache(cache) {
-    localStorage.setItem(AUTH_CACHE_KEY, JSON.stringify(cache));
-  }
-
-  function getCachedCredentials(accountId) {
-    const cache = readAuthCache();
-    return cache[accountId] || null;
-  }
-
-  function cacheCredentials(accountId, serviceName, password) {
-    const cache = readAuthCache();
-    cache[accountId] = {
-      serviceName,
-      password: encodePassword(password),
-      updatedAt: new Date().toISOString()
-    };
-    writeAuthCache(cache);
-  }
-
-  function matchesCachedCredentials(accountId, password) {
-    const cachedCredentials = getCachedCredentials(accountId);
-    if (!cachedCredentials || !cachedCredentials.password) return false;
-
-    try {
-      return decodePassword(cachedCredentials.password) === password;
-    } catch (error) {
-      console.warn("Impossible de relire les identifiants locaux :", error);
-      return false;
-    }
+  function hasValidOfflineSession(session = getCurrentSession()) {
+    const age = Date.now() - Date.parse(sessionStore.getItem("lastAuthAt") || "");
+    return session.isAuthenticated && !!session.accountId && Number.isFinite(age) &&
+      age >= 0 && age <= OFFLINE_SESSION_MAX_AGE;
   }
 
   function persistClientSession(accountId, serviceName, authMode = "online") {
@@ -78,7 +45,7 @@ const StockerAuth = (() => {
   }
 
   function clearClientSession() {
-    SESSION_KEYS.forEach((key) => sessionStorage.removeItem(key));
+    SESSION_KEYS.forEach((key) => sessionStore.removeItem(key));
     sessionStore.removeItem("postLoginMessage");
   }
 
@@ -145,11 +112,16 @@ const StockerAuth = (() => {
   }
 
   async function validateRemoteSession(accountId) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
     try {
       const response = await fetch(`${COUCHDB_BASE_URL}/_session`, {
         method: "GET",
-        credentials: "include"
+        credentials: "include",
+        cache: "no-store",
+        signal: controller.signal
       });
+      if (response.status >= 500 || response.status === 429) return { success: false, reason: "unreachable" };
       const session = await parseJsonSafely(response);
 
       if (response.ok && session && session.userCtx && session.userCtx.name === accountId) {
@@ -160,37 +132,28 @@ const StockerAuth = (() => {
     } catch (error) {
       console.error("Erreur vérification session :", error);
       return { success: false, reason: "unreachable" };
+    } finally {
+      clearTimeout(timeout);
     }
   }
 
+  // Seul le cookie CouchDB existant peut rétablir une session. Aucun mot de passe mémorisé.
   async function tryRestoreRemoteSession(accountId = null) {
     if (isTest) return false;
     const session = getCurrentSession();
     const targetAccountId = accountId || session.accountId;
-    if (!targetAccountId) return false;
+    if (!session.isAuthenticated || !targetAccountId || targetAccountId !== session.accountId) return false;
+    const validation = await validateRemoteSession(targetAccountId);
+    if (!validation.success) return false;
+    persistClientSession(targetAccountId, session.serviceName || targetAccountId, "online");
+    return true;
+  }
 
-    const cachedCredentials = getCachedCredentials(targetAccountId);
-    if (!cachedCredentials || !cachedCredentials.password) return false;
-
-    try {
-      const remoteLogin = await loginRemote(
-        targetAccountId,
-        decodePassword(cachedCredentials.password)
-      );
-
-      if (remoteLogin.success) {
-        persistClientSession(
-          targetAccountId,
-          session.serviceName || cachedCredentials.serviceName || targetAccountId,
-          "online"
-        );
-        return true;
-      }
-    } catch (error) {
-      console.warn("Restauration de session distante impossible :", error);
-    }
-
-    return false;
+  async function verifyOnlineSession(accountId) {
+    const session = getCurrentSession();
+    if (!session.isAuthenticated || !accountId || session.accountId !== accountId) return false;
+    if (isTest) return session.authMode === "test";
+    return tryRestoreRemoteSession(accountId);
   }
 
   async function login(account, password) {
@@ -202,7 +165,6 @@ const StockerAuth = (() => {
     const remoteLogin = await loginRemote(account.id, password);
 
     if (remoteLogin.success) {
-      cacheCredentials(account.id, account.name, password);
       persistClientSession(account.id, account.name, "online");
       return { success: true, mode: "online" };
     }
@@ -212,19 +174,10 @@ const StockerAuth = (() => {
       return { success: false, error: remoteLogin.error };
     }
 
-    if (matchesCachedCredentials(account.id, password)) {
-      persistClientSession(account.id, account.name, "offline");
-      return {
-        success: true,
-        mode: "offline",
-        warning: "Connexion hors ligne active. Les données seront synchronisées dès que CouchDB sera de nouveau accessible."
-      };
-    }
-
     clearClientSession();
     return {
       success: false,
-      error: "CouchDB est indisponible. Une connexion en ligne réussie est nécessaire au moins une fois sur cet appareil avant d'autoriser le mode hors ligne."
+      error: "CouchDB est indisponible. Connectez-vous en ligne pour ouvrir une nouvelle session. Une session déjà ouverte peut fonctionner temporairement hors ligne."
     };
   }
 
@@ -238,20 +191,19 @@ const StockerAuth = (() => {
       return false;
     }
 
-    if (isTest) return session.authMode === 'test';
+    if (isTest) {
+      if (session.authMode === 'test') return true;
+      clearClientSession(); window.location.href = redirectTo; return false;
+    }
     const validation = await validateRemoteSession(session.accountId);
     if (validation.success) {
       persistClientSession(session.accountId, session.serviceName || session.accountId, "online");
       return true;
     }
 
-    if (validation.reason === "unreachable") {
-      persistClientSession(session.accountId, session.serviceName || session.accountId, "offline");
-      return true;
-    }
-
-    const restored = await tryRestoreRemoteSession(session.accountId);
-    if (restored) {
+    if (validation.reason === "unreachable" && hasValidOfflineSession(session)) {
+      // Ne pas prolonger la durée de validité en restant hors ligne.
+      sessionStore.setItem("authMode", "offline");
       return true;
     }
 
@@ -284,14 +236,15 @@ const StockerAuth = (() => {
     localDbName: isTest ? 'stocks_test' : 'stocks',
     clearClientSession,
     ensureAuthenticatedSession,
-    getCachedCredentials,
+    hasValidOfflineSession,
+    verifyOnlineSession,
     getCurrentSession,
     isOfflineSession,
     login,
     logout,
-    persistClientSession,
     tryRestoreRemoteSession
   };
 })();
 
 window.StockerAuth = StockerAuth;
+

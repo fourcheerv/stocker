@@ -72,12 +72,19 @@ function generateStockCsvContent(docs) {
 
 async function sendDocsToPurchasingEmail({
   docs,
+  purpose = "consumption",
   filename,
   subject,
   bodyText,
   to = PURCHASE_EMAIL_TO
 }) {
   if (window.StockerAuth.isTest) throw new Error('Envoi de mail désactivé en test');
+  const account = window.StockerAuth.getCurrentSession().accountId;
+  async function checkMailPermission() {
+    if (!(await window.StockerAuth.verifyOnlineSession(account))) throw new Error('Session expirée : reconnectez-vous.');
+    if (purpose === 'replenishment' && !window.StockerPermissions.canPurchase(account)) throw new Error('Réapprovisionnement réservé au compte Admin.');
+  }
+  await checkMailPermission();
   if (!Array.isArray(docs) || docs.length === 0) {
     throw new Error("Aucune donnée à exporter");
   }
@@ -91,6 +98,7 @@ async function sendDocsToPurchasingEmail({
       callback: async (tokenResponse) => {
         try {
           if (tokenResponse.error) throw new Error(tokenResponse.error);
+          await checkMailPermission();
 
           const csvContent = generateStockCsvContent(docs);
           const boundary = "----boundary_" + Math.random().toString(16).slice(2);
@@ -176,3 +184,4 @@ async function sendDocsToPurchasingEmail({
     client.requestAccessToken();
   });
 }
+

@@ -1334,3 +1334,10 @@ main:has(#stockOverview:not([hidden])) { max-width: 1800px; }
 .stocker-modal .detail-item { background:#f6f8fb; border:1px solid #dce5ee; border-radius:10px; padding:12px; overflow-wrap:anywhere; }
 .stocker-modal .purchase-content .form-group { margin-bottom:12px; }
 @media(max-width:600px) { .stocker-modal .purchase-dialog > .purchase-heading { padding-right:60px; } .stocker-modal .purchase-dialog > .close-btn { top:7px; right:8px; } .stocker-modal .photo-buttons { flex-wrap:wrap; } }
+
+
+/* Sans colonnes d'achat, les comptes de service n'ont pas besoin de la largeur Admin. */
+#stockOverview.ordinary-stock-view table { min-width: 1000px !important; }
+@media (max-width: 768px) {
+  #stockOverview.ordinary-stock-view table { min-width: 0 !important; }
+}

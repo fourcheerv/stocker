@@ -4,6 +4,7 @@ let imageFiles = [];
 let qrReader = null;
 let isSubmitting = false;
 let currentAccount = null;
+const permissions = window.StockerPermissions;
 const STOCK_STATE_PREFIX = "stock_state::";
 const COUCHDB_BASE_URL = window.StockerAuth.COUCHDB_BASE_URL;
 const COUCHDB_DB_URL = `${COUCHDB_BASE_URL}/stocks`;
@@ -138,6 +139,7 @@ function normalizeProductCode(code) {
 }
 
 function parseNonNegativeNumber(value, fallback = 0) {
+  if (value === null || value === undefined || value === "") return fallback;
   const number = Number(value);
   if (!Number.isFinite(number) || number < 0) return fallback;
   return number;
@@ -232,6 +234,7 @@ function updateCommanderFieldFromStock() {
 let stockLoadSequence = 0;
 let loadedStockCode = '';
 let existingStock = false;
+let loadedThresholds = null;
 
 function refreshStockLock() {
   const correction = document.getElementById('type_mouvement').value === 'regularisation';
@@ -255,6 +258,7 @@ async function loadStockStateForCode(code, excelRow = null) {
   const seq = ++stockLoadSequence;
   const normalizedCode = normalizeProductCode(code);
   loadedStockCode = '';
+  loadedThresholds = null;
   existingStock = true;
   refreshStockLock();
   const fallback = {
@@ -267,11 +271,13 @@ async function loadStockStateForCode(code, excelRow = null) {
     if (seq !== stockLoadSequence || normalizedCode !== normalizeProductCode(document.getElementById('code_produit').value)) return;
     existingStock = !!state;
     loadedStockCode = normalizedCode;
-    setStockFields(state ? {
+    const values = state ? {
       stockActuel: parseNonNegativeNumber(state.stock_actuel ?? state.stock_apres, fallback.stockActuel),
       stockMin: parseNonNegativeNumber(state.stock_min, fallback.stockMin),
       stockMax: parseNonNegativeNumber(state.stock_max, fallback.stockMax)
-    } : fallback);
+    } : fallback;
+    loadedThresholds = {stockMin: values.stockMin, stockMax: values.stockMax};
+    setStockFields(values);
     refreshStockLock();
   } catch (error) {
     console.error('Erreur lecture du stock', error);
@@ -288,6 +294,11 @@ async function upsertStockState(code, stockActuel, stockMin, stockMax) {
 
   try {
     const existingDoc = await localDB.get(docId);
+    // Un mouvement d'un service ne doit jamais écraser des seuils modifiés entre deux lectures.
+    if (!permissions.canEditThresholds(currentAccount)) {
+      stockMin = parseNonNegativeNumber(existingDoc.stock_min, stockMin);
+      stockMax = parseNonNegativeNumber(existingDoc.stock_max, stockMax);
+    }
     await localDB.put({
       ...existingDoc,
       type: "stock_state",
@@ -313,7 +324,7 @@ async function upsertStockState(code, stockActuel, stockMin, stockMax) {
 }
 
 const destinationServices = {"SCT=E260329":"SCE Informations Sportives","SCT=E272329":"SCE Support Rédaction","SCT=E370329":"Maintenance Machines","SCT=E382329":"Service Rotatives","SCT=E390329":"Service Expédition","SCT=E500329":"Direction Vente","SCT=E730329":"LER Charges","SCT=E736329":"Service Travaux","SCT=E760329":"Achats Magasin","SCT=E762329":"Manutention Papier","SCT=E772329":"Coursiers","SCT=E860329":"Cantine","SCT=E359329":"SMI"};
-function canChooseService() { return ['Admin','SCT=E762329'].includes(currentAccount); }
+function canChooseService() { return permissions.canChooseService(currentAccount); }
 function setupDestinationService() {
   const select=document.getElementById('axe1');
   select.replaceChildren();
@@ -372,10 +383,18 @@ window.addEventListener("DOMContentLoaded", async () => {
     await window.StockerAuth.tryRestoreRemoteSession(currentAccount);
   });
 
+  if (!permissions.isStandardAccount(currentAccount)) {
+    window.location.href = permissions.isBobines(currentAccount) ? 'bobines.html' : 'login.html';
+    return;
+  }
   if (!window.StockerAuth.isTest) { setupRemoteDB(); startSync(); }
-
   const movement = document.getElementById('type_mouvement');
-  const allowed = !!currentAccount;
+  const allowed = true;
+  const orderEnabled = permissions.canPurchase(currentAccount);
+  const orderGroup = document.getElementById('orderFieldGroup');
+  orderGroup.hidden = !orderEnabled;
+  orderGroup.style.display = orderEnabled ? '' : 'none';
+  document.getElementById('a_commander').disabled = !orderEnabled;
 
   document.getElementById('movementGroup').hidden = !allowed;
   document.getElementById('movementGroup').style.display = allowed ? '' : 'none';
@@ -388,8 +407,8 @@ window.addEventListener("DOMContentLoaded", async () => {
     document.querySelector('label[for="quantité_consommee"]').textContent = correction ? 'Stock physique constaté' : entry ? 'Quantité réceptionnée' : 'Quantité consommée';
     document.getElementById('quantité_consommee').min = correction ? '0' : '1';
     refreshStockLock();
-    document.getElementById('stock_min').readOnly = correction;
-    document.getElementById('stock_max').readOnly = correction;
+    document.getElementById('stock_min').readOnly = correction || !permissions.canEditThresholds(currentAccount);
+    document.getElementById('stock_max').readOnly = correction || !permissions.canEditThresholds(currentAccount);
     updateCommanderFieldFromStock();
   }
   movement.addEventListener('change', refreshMovement);
@@ -681,7 +700,7 @@ document.getElementById("chooseGalleryBtn").addEventListener("click", () => docu
 document.getElementById("stockForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   
-  if (!currentAccount || window.StockerAuth.sessionStore.getItem("authenticated") !== "true") {
+  if (!permissions.isStandardAccount(currentAccount) || window.StockerAuth.getCurrentSession().accountId !== currentAccount || !window.StockerAuth.getCurrentSession().isAuthenticated) {
     alert("Veuillez vous authentifier avant de soumettre le formulaire");
     window.location.href = 'login.html';
     return;
@@ -697,8 +716,8 @@ document.getElementById("stockForm").addEventListener("submit", async (e) => {
   const normalizedCodeProduit = normalizeProductCode(codeProduit);
   const quantiteConsommee = parseNonNegativeNumber(form.get("quantité_consommee"));
   const stockActuel = parseNonNegativeNumber(form.get("stock_actuel"));
-  const stockMin = parseNonNegativeNumber(form.get("stock_min"));
-  const stockMax = parseNonNegativeNumber(form.get("stock_max"));
+  let stockMin = parseNonNegativeNumber(form.get("stock_min"));
+  let stockMax = parseNonNegativeNumber(form.get("stock_max"));
 
   if (!normalizedCodeProduit) {
     alert("Veuillez renseigner un code produit.");
@@ -708,12 +727,21 @@ document.getElementById("stockForm").addEventListener("submit", async (e) => {
   }
 
   try {
-    if (loadedStockCode !== normalizedCodeProduit) throw new Error('Stock non chargé');
+    if (loadedStockCode !== normalizedCodeProduit || !loadedThresholds) throw new Error('Stock non chargé');
+    if (!(await ensureAuthenticatedSession()) || window.StockerAuth.getCurrentSession().accountId !== currentAccount) throw new Error('Session expirée : reconnectez-vous.');
     const latest = await readExistingStock(normalizedCodeProduit);
     if (latest && Number(latest.stock_actuel ?? latest.stock_apres) !== stockActuel) {
       await loadStockStateForCode(codeProduit);
       throw new Error('Le stock a changé. Vérifiez la nouvelle valeur avant de recommencer.');
     }
+    const originalMin = parseNonNegativeNumber(latest?.stock_min, loadedThresholds.stockMin);
+    const originalMax = parseNonNegativeNumber(latest?.stock_max, loadedThresholds.stockMax);
+    const changesThresholds = stockMin !== originalMin || stockMax !== originalMax;
+    if (changesThresholds && (!permissions.canEditThresholds(currentAccount) || !(await window.StockerAuth.verifyOnlineSession(currentAccount)))) {
+      setStockFields({stockActuel, stockMin: originalMin, stockMax: originalMax});
+      throw new Error('La modification des seuils est réservée au compte Admin connecté en ligne.');
+    }
+    if (!permissions.canEditThresholds(currentAccount)) { stockMin = originalMin; stockMax = originalMax; }
     if (normalizeProductCode(document.getElementById('code_produit').value) !== normalizedCodeProduit) throw new Error('Produit modifié pendant la vérification');
   } catch (error) {
     alert(error.message || 'Impossible de vérifier le stock.');
@@ -780,7 +808,7 @@ document.getElementById("stockForm").addEventListener("submit", async (e) => {
   });
 
   const destination = canChooseService() ? String(form.get('axe1')||'') : currentAccount;
-  if (canChooseService() && !Object.prototype.hasOwnProperty.call(destinationServices,destination) && !(currentAccount==='Admin'&&destination==='Admin')) {
+  if (!permissions.canSelectDestination(currentAccount, destination)) {
     alert('Service destinataire invalide'); isSubmitting=false; restoreSelectedScanMode(); return;
   }
   record.axe1=destination;
@@ -797,11 +825,14 @@ document.getElementById("stockForm").addEventListener("submit", async (e) => {
   record.stock_actuel = stockApres;
   record.stock_min = stockMin;
   record.stock_max = stockMax;
-  if (status.shouldOrder) {
-    record.a_commander = "Oui";
-  } else if (!record.a_commander) {
-    record.a_commander = "Non";
+  // Les mouvements ordinaires continuent à alimenter le calcul automatique.
+  // Seul Admin peut forcer une demande manuelle.
+  const manualOrder = !status.shouldOrder && permissions.canPurchase(currentAccount) && form.get("a_commander") === "Oui";
+  if (manualOrder && !(await window.StockerAuth.verifyOnlineSession(currentAccount))) {
+    alert("Une demande manuelle nécessite la connexion Admin en ligne.");
+    isSubmitting = false; restoreSelectedScanMode(); return;
   }
+  record.a_commander = status.shouldOrder || manualOrder ? "Oui" : "Non";
 
   if (imageFiles.length > 0) {
     for (const file of imageFiles) {
@@ -847,6 +878,7 @@ function resetForm() {
   document.getElementById("code_produit").value = "";
   ++stockLoadSequence;
   loadedStockCode = "";
+  loadedThresholds = null;
   existingStock = false;
   refreshStockLock();
   document.getElementById("designation").value = "";
@@ -862,5 +894,6 @@ document.getElementById("resetBtn").addEventListener("click", () => {
     resetForm();
   }
 });
+
 
 

@@ -2,6 +2,7 @@ let qrReader = null;
 let isSubmitting = false;
 let imageFiles = [];
 let currentAccount = null;
+const permissions = window.StockerPermissions;
 let produitsScannes = [];
 let dernierScanTime = 0;
 let dernierScanCode = "";
@@ -174,7 +175,8 @@ function handleFiles(list) {
    SCAN
 ======================= */
 
-function enregistreScan(code) {
+async function enregistreScan(code) {
+  if (!permissions.isBobines(currentAccount) || !(await ensureAuthenticatedSession()) || window.StockerAuth.getCurrentSession().accountId !== currentAccount) return;
   // Anti-doublon caméra
   const now = Date.now();
   if (code === dernierScanCode && now - dernierScanTime < 2000) {
@@ -289,6 +291,7 @@ function loadFromHistory(code) {
             const wrapper = document.createElement("div");
             wrapper.className = "preview-image";
             const img = document.createElement("img");
+            if (typeof photoBase64 !== "string" || !/^data:image\/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(photoBase64)) return;
             img.src = photoBase64;
             const btn = document.createElement("button");
             btn.type = "button";
@@ -441,6 +444,10 @@ window.addEventListener("DOMContentLoaded", async () => {
   if (!(await ensureAuthenticatedSession())) return;
 
   currentAccount = window.StockerAuth.sessionStore.getItem("currentAccount");
+  if (!permissions.isBobines(currentAccount)) {
+    window.location.href = permissions.isAdmin(currentAccount) ? 'admin.html' : 'index.html';
+    return;
+  }
 
   window.addEventListener("online", async () => {
     await window.StockerAuth.tryRestoreRemoteSession(currentAccount);
@@ -535,6 +542,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   // ==========================================
   document.getElementById("bobinesForm").onsubmit = async (e) => {
     e.preventDefault();
+    if (!permissions.isBobines(currentAccount) || !(await ensureAuthenticatedSession()) || window.StockerAuth.getCurrentSession().accountId !== currentAccount) return;
     const code = document.getElementById("code_produit").value.trim();
 
     if (!/^\d{16}$/.test(code)) {
@@ -637,3 +645,4 @@ window.addEventListener("DOMContentLoaded", async () => {
   };
 
 }); // FIN de DOMContentLoaded
+
